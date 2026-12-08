@@ -270,6 +270,7 @@ export default function App() {
                     <Route path="/admin/cms" element={<CmsManagement />} />
                     <Route path="/admin/inquiries" element={<InquiryManagement />} />
                     <Route path="/admin/notifications" element={<NotificationManagement />} />
+                    <Route path="/admin/roles" element={<Navigate to="/admin/roles-permissions" replace />} />
                     <Route path="/admin/roles-permissions" element={<RolesPermissions />} />
                     <Route path="/admin/settings" element={<SystemSettings />} />
                   </Route>
@@ -294,6 +295,7 @@ export default function App() {
                     <Route path="cms" element={<CmsManagement />} />
                     <Route path="inquiries" element={<InquiryManagement />} />
                     <Route path="notifications" element={<NotificationManagement />} />
+                    <Route path="roles" element={<Navigate to="/superadmin/roles-permissions" replace />} />
                     <Route path="roles-permissions" element={<RolesPermissions />} />
                     <Route path="settings" element={<SystemSettings />} />
                   </Route>

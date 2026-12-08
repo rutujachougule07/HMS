@@ -56,8 +56,8 @@ export default function AdminHeader() {
   const unreadNotifications = systemNotifications.filter((n) => !n.read);
   const unreadCount = unreadNotifications.length;
 
-  const adminName = adminUser?.name || 'Administrator';
-  const adminRole = adminUser?.roleTitle || 'Super Admin';
+  const adminName = adminUser?.fullName || adminUser?.name || 'Administrator';
+  const adminRole = adminUser?.roleTitle || adminUser?.roleLabel || 'Super Admin';
   const adminAvatar =
     adminUser?.avatar ||
     'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=200';
@@ -170,7 +170,7 @@ export default function AdminHeader() {
       keywords: 'settings system configuration preferences security api maintenance',
     },
     {
-      to: `${basePath}/roles`,
+      to: `${basePath}/roles-permissions`,
       label: 'Roles & Permissions',
       desc: 'Access control lists, module permissions & RBAC matrix',
       icon: ShieldCheck,
@@ -964,17 +964,24 @@ export default function AdminHeader() {
                     const resolveSuperAdminLink = (rawLink) => {
                       if (!rawLink) return null;
                       const map = {
-                        '/admin/pharmacy-management': '/superadmin/pharmacies',
-                        '/admin/lab-management': '/superadmin/labs',
-                        '/admin/doctor-management': '/superadmin/doctors',
-                        '/admin/hospital-management': '/superadmin/hospitals',
-                        '/admin/patient-management': '/superadmin/patients',
-                        '/admin/appointment-management': '/superadmin/appointments',
-                        '/admin/emergency-management': '/superadmin/emergency',
-                        '/admin/payments': '/superadmin/payments',
-                        '/admin/support': '/superadmin/inquiries',
+                        '/admin/pharmacy-management': `${basePath}/pharmacies`,
+                        '/admin/lab-management': `${basePath}/labs`,
+                        '/admin/doctor-management': `${basePath}/doctors`,
+                        '/admin/hospital-management': `${basePath}/hospitals`,
+                        '/admin/patient-management': `${basePath}/patients`,
+                        '/admin/appointment-management': `${basePath}/appointments`,
+                        '/admin/emergency-management': `${basePath}/emergency`,
+                        '/admin/payments': `${basePath}/payments`,
+                        '/admin/support': `${basePath}/inquiries`,
                       };
-                      return map[rawLink] || rawLink;
+                      if (map[rawLink]) return map[rawLink];
+                      if (basePath === '/admin' && rawLink.startsWith('/superadmin/')) {
+                        return rawLink.replace('/superadmin/', '/admin/');
+                      }
+                      if (basePath === '/superadmin' && rawLink.startsWith('/admin/')) {
+                        return rawLink.replace('/admin/', '/superadmin/');
+                      }
+                      return rawLink;
                     };
                     const targetRoute = resolveSuperAdminLink(notif.link);
                     return (

@@ -1,4 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
+import { signInWithEmailAndPassword, signOut } from 'firebase/auth';
+import { auth } from '../../firebase';
 import { DOCTORS, SERVICES, INITIAL_APPOINTMENTS, INITIAL_PAYMENTS } from '../../data/mockData';
 import {
   INITIAL_ADMIN_ROLES,
@@ -81,6 +83,9 @@ const getSavedAdminSession = () => {
     if (!saved) return null;
 
     const parsed = JSON.parse(saved);
+    if (parsed?.isFirebaseAuth && parsed?.role === 'super_admin') {
+      return parsed;
+    }
     const storedAccounts = JSON.parse(localStorage.getItem('inocare_admin_accounts') || '[]');
     const accounts = normalizeAdminAccounts(Array.isArray(storedAccounts) ? storedAccounts : []);
     const isRegisteredAdmin = accounts.some(
@@ -1386,13 +1391,88 @@ export const AdminProvider = ({ children }) => {
     setAuditLogs((prev) => [newLog, ...prev]);
   };
 
+  const buildFirebaseSuperAdmin = (firebaseUser) => {
+    const emailAddress = firebaseUser?.email || '';
+    const derivedName =
+      firebaseUser?.displayName ||
+      (emailAddress ? emailAddress.split('@')[0].replace(/[._-]+/g, ' ') : 'Super Admin');
+
+    return {
+      id: `fb-${firebaseUser.uid}`,
+      uid: firebaseUser.uid,
+      fullName: derivedName,
+      name: derivedName,
+      username: emailAddress ? emailAddress.split('@')[0] : 'superadmin',
+      email: emailAddress,
+      role: 'super_admin',
+      roleLabel: 'Super Admin',
+      roleTitle: 'Super Admin',
+      department: 'Executive Governance & Clinical Oversight',
+      status: 'Active',
+      isFirebaseAuth: true,
+      assignedSections: [
+        'dashboard',
+        'users',
+        'admin-management',
+        'doctors',
+        'hospitals',
+        'patients',
+        'labs',
+        'pharmacies',
+        'appointments',
+        'emergency',
+        'payments',
+        'reports',
+        'website-content',
+        'cms',
+        'inquiries',
+        'notifications',
+        'roles-permissions',
+        'settings',
+      ],
+      avatar:
+        firebaseUser?.photoURL ||
+        INITIAL_ADMINS[0]?.avatar ||
+        'https://images.unsplash.com/photo-1537368910025-700350fe46c7?auto=format&fit=crop&q=80&w=300',
+      lastLogin: 'Just now',
+      createdAt: new Date().toISOString().split('T')[0],
+    };
+  };
+
+  const mapFirebaseAuthError = (err) => {
+    const code = err?.code || '';
+    if (
+      code === 'auth/invalid-credential' ||
+      code === 'auth/wrong-password' ||
+      code === 'auth/user-not-found'
+    ) {
+      return 'Invalid Super Admin email or password.';
+    }
+    if (code === 'auth/invalid-email') {
+      return 'Please enter a valid Super Admin email address.';
+    }
+    if (code === 'auth/user-disabled') {
+      return 'This Firebase Super Admin account has been disabled.';
+    }
+    if (code === 'auth/too-many-requests') {
+      return 'Too many failed login attempts. Please wait a moment and try again.';
+    }
+    if (code === 'auth/network-request-failed') {
+      return 'Network error while verifying Firebase credentials. Please check your internet connection.';
+    }
+    return err?.message || 'Firebase authentication failed.';
+  };
+
   // Admin Authentication Operations
-  const adminLogin = (email, password, roleCode = 'super_admin') => {
+  const adminLogin = async (email, password, roleCode = 'super_admin') => {
     if (!email || !password) {
       throw new Error('Please provide email and password');
     }
 
-    const identifier = email.trim().toLowerCase();
+    const cleanIdentifier = email.trim();
+    const identifier = cleanIdentifier.toLowerCase();
+    const isSuperAdminLogin = roleCode === 'super_admin' || roleCode === 'superadmin';
+
     // Read latest admin list from localStorage as well so cross-tab creations/resets are always visible
     let latestAdmins = admins;
     try {
@@ -1405,49 +1485,77 @@ export const AdminProvider = ({ children }) => {
       }
     } catch {}
 
-    // Match existing admin account by email or username
+    // Match existing local admin account by email or username
     const matched = latestAdmins.find(
       (a) =>
         a.email?.toLowerCase() === identifier ||
         a.username?.toLowerCase() === identifier
     );
 
-    if (!matched) {
+    let authenticatedAdmin = null;
+
+    if (matched) {
+      const isSuperAdminAccount = matched.role === 'super_admin';
+      if (isSuperAdminLogin !== isSuperAdminAccount) {
+        throw new Error(
+          isSuperAdminLogin
+            ? 'This is an Admin account. Use the Admin Portal login instead.'
+            : 'This is a Super Admin account. Use the Super Admin login instead.'
+        );
+      }
+
+      if (matched.status === 'Inactive' || matched.status === 'Deactivated' || matched.status === 'Suspended') {
+        throw new Error('This administrative account has been deactivated. Contact Super Admin.');
+      }
+      if (matched.status === 'Pending') {
+        throw new Error('This administrative account is pending activation. Contact Super Admin.');
+      }
+
+      const storedPassword = matched.password || matched.temporaryPassword;
+      let passwordValid = false;
+      if (storedPassword) {
+        passwordValid = storedPassword === password;
+      } else if (matched.id === 'adm-001' || matched.email?.toLowerCase() === 'admin@inocare360.com') {
+        passwordValid = password === 'SuperAdmin@2026' || password === 'Admin@123';
+      } else {
+        throw new Error('No password saved for this admin account. Please reset its password or re-create it in Admin Management.');
+      }
+
+      if (!passwordValid && isSuperAdminAccount && matched.email?.includes('@')) {
+        try {
+          const credential = await signInWithEmailAndPassword(auth, matched.email, password);
+          authenticatedAdmin = {
+            ...matched,
+            uid: credential.user.uid,
+            isFirebaseAuth: true,
+          };
+        } catch {
+          throw new Error('Incorrect password for Super Admin account.');
+        }
+      } else if (!passwordValid) {
+        throw new Error(
+          isSuperAdminAccount
+            ? 'Incorrect password for Super Admin account.'
+            : 'Incorrect password for this administrator account.'
+        );
+      } else {
+        authenticatedAdmin = matched;
+      }
+    } else if (isSuperAdminLogin && cleanIdentifier.includes('@')) {
+      try {
+        const credential = await signInWithEmailAndPassword(auth, cleanIdentifier, password);
+        authenticatedAdmin = buildFirebaseSuperAdmin(credential.user);
+      } catch (err) {
+        throw new Error(mapFirebaseAuthError(err));
+      }
+    } else {
       throw new Error('No administrator account found with this Email or Username.');
     }
 
-    const isSuperAdminLogin = roleCode === 'super_admin' || roleCode === 'superadmin';
-    const isSuperAdminAccount = matched.role === 'super_admin';
-    if (isSuperAdminLogin !== isSuperAdminAccount) {
-      throw new Error(
-        isSuperAdminLogin
-          ? 'This is an Admin account. Use the Admin Portal login instead.'
-          : 'This is a Super Admin account. Use the Super Admin login instead.'
-      );
+    const loggedAdmin = { ...authenticatedAdmin, lastLogin: 'Just now' };
+    if (!loggedAdmin.isFirebaseAuth || matched) {
+      setAdmins((prev) => prev.map((a) => (a.id === loggedAdmin.id ? loggedAdmin : a)));
     }
-
-    if (matched.status === 'Inactive' || matched.status === 'Deactivated' || matched.status === 'Suspended') {
-      throw new Error('This administrative account has been deactivated. Contact Super Admin.');
-    }
-    if (matched.status === 'Pending') {
-      throw new Error('This administrative account is pending activation. Contact Super Admin.');
-    }
-
-    const storedPassword = matched.password || matched.temporaryPassword;
-    if (storedPassword) {
-      if (storedPassword !== password) {
-        throw new Error('Incorrect password for this administrator account.');
-      }
-    } else if (matched.id === 'adm-001' || matched.email?.toLowerCase() === 'admin@inocare360.com') {
-      if (password !== 'SuperAdmin@2026' && password !== 'Admin@123') {
-        throw new Error('Incorrect password for Super Admin account.');
-      }
-    } else {
-      throw new Error('No password saved for this admin account. Please reset its password or re-create it in Admin Management.');
-    }
-
-    const loggedAdmin = { ...matched, lastLogin: 'Just now' };
-    setAdmins((prev) => prev.map((a) => (a.id === matched.id ? loggedAdmin : a)));
     setAdminUser(loggedAdmin);
     setIsAdminAuthenticated(true);
     try {
@@ -1468,6 +1576,7 @@ export const AdminProvider = ({ children }) => {
       sessionStorage.removeItem('inocare_admin_user');
       sessionStorage.removeItem('inocare_admin_token');
     } catch {}
+    signOut(auth).catch(() => {});
   };
 
   // RBAC & Section Access Permission Checker

@@ -1,4 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
+import { signInWithEmailAndPassword, signOut } from 'firebase/auth';
+import { auth } from '../firebase';
 import { INITIAL_USER } from '../data/mockData';
 import { resolveDoctorProfile } from '../doctor/data/doctorMockData';
 
@@ -56,7 +58,7 @@ export const AuthProvider = ({ children }) => {
     return !!sessionStorage.getItem('inocare_token') && !!sessionStorage.getItem('inocare_user');
   });
 
-  const login = async (email, password, role = 'patient') => {
+  const login = async (email, password, role = 'patient', verifiedAccount = null) => {
     if (!email?.trim() || !password) {
       throw new Error('Please enter both Email / Patient ID and Password.');
     }
@@ -76,49 +78,70 @@ export const AuthProvider = ({ children }) => {
     let currentUser;
 
     if (isAdmin) {
-      let matchedAdmin = null;
-      try {
-        const savedAdmins = localStorage.getItem('inocare_admin_accounts');
-        if (savedAdmins) {
-          const parsedAdmins = JSON.parse(savedAdmins);
-          if (Array.isArray(parsedAdmins)) {
-            matchedAdmin = parsedAdmins.find(
-              (a) =>
-                a.email?.toLowerCase() === lowerEmail ||
-                a.username?.toLowerCase() === lowerEmail
-            );
+      let matchedAdmin = verifiedAccount || null;
+      if (!matchedAdmin) {
+        try {
+          const savedAdmins = localStorage.getItem('inocare_admin_accounts');
+          if (savedAdmins) {
+            const parsedAdmins = JSON.parse(savedAdmins);
+            if (Array.isArray(parsedAdmins)) {
+              matchedAdmin = parsedAdmins.find(
+                (a) =>
+                  a.email?.toLowerCase() === lowerEmail ||
+                  a.username?.toLowerCase() === lowerEmail
+              );
+            }
           }
-        }
-      } catch {}
+        } catch {}
+      }
 
       if (matchedAdmin) {
-        if (matchedAdmin.status === 'Inactive' || matchedAdmin.status === 'Deactivated' || matchedAdmin.status === 'Suspended') {
-          throw new Error('This administrative account has been deactivated. Contact Super Admin.');
-        }
-        if (matchedAdmin.status === 'Pending') {
-          throw new Error('This administrative account is pending activation. Contact Super Admin.');
-        }
-        const storedPassword = matchedAdmin.password || matchedAdmin.temporaryPassword;
-        if (storedPassword) {
-          if (storedPassword !== password) {
-            throw new Error('Incorrect password for this administrator account.');
+        if (!matchedAdmin.isFirebaseAuth) {
+          if (matchedAdmin.status === 'Inactive' || matchedAdmin.status === 'Deactivated' || matchedAdmin.status === 'Suspended') {
+            throw new Error('This administrative account has been deactivated. Contact Super Admin.');
           }
-        } else if (matchedAdmin.id === 'adm-001' || matchedAdmin.email?.toLowerCase() === 'admin@inocare360.com') {
-          if (password !== 'SuperAdmin@2026' && password !== 'Admin@123') {
-            throw new Error('Incorrect password for Super Admin account.');
+          if (matchedAdmin.status === 'Pending') {
+            throw new Error('This administrative account is pending activation. Contact Super Admin.');
           }
-        } else {
-          throw new Error('No password saved for this admin account. Please reset its password or re-create it in Admin Management.');
+          const storedPassword = matchedAdmin.password || matchedAdmin.temporaryPassword;
+          if (storedPassword) {
+            if (storedPassword !== password) {
+              throw new Error('Incorrect password for this administrator account.');
+            }
+          } else if (matchedAdmin.id === 'adm-001' || matchedAdmin.email?.toLowerCase() === 'admin@inocare360.com') {
+            if (password !== 'SuperAdmin@2026' && password !== 'Admin@123') {
+              throw new Error('Incorrect password for Super Admin account.');
+            }
+          } else {
+            throw new Error('No password saved for this admin account. Please reset its password or re-create it in Admin Management.');
+          }
         }
+        const resolvedAdminRole =
+          matchedAdmin.role === 'super_admin' || role === 'super_admin' || role === 'superadmin'
+            ? 'super_admin'
+            : 'admin';
         currentUser = {
           id: matchedAdmin.id || 'adm-001',
           fullName: matchedAdmin.fullName || matchedAdmin.name || 'Administrator',
           email: matchedAdmin.email,
-          role: role === 'super_admin' || role === 'superadmin' ? 'super_admin' : 'admin',
-          title: matchedAdmin.roleLabel || 'Administrator',
+          role: resolvedAdminRole,
+          title: matchedAdmin.roleLabel || (resolvedAdminRole === 'super_admin' ? 'Super Admin' : 'Administrator'),
           patientId: matchedAdmin.id || 'ADMIN-CORE-360',
           avatar: matchedAdmin.avatar || 'https://images.unsplash.com/photo-1622253692010-333f2da6031d?auto=format&fit=crop&q=80&w=400',
           memberSince: matchedAdmin.createdAt || 'Founding Member',
+        };
+      } else if ((role === 'super_admin' || role === 'superadmin') && cleanInput.includes('@')) {
+        const credential = await signInWithEmailAndPassword(auth, cleanInput, password);
+        const fbUser = credential.user;
+        currentUser = {
+          id: `fb-${fbUser.uid}`,
+          fullName: fbUser.displayName || cleanInput.split('@')[0] || 'Super Admin',
+          email: fbUser.email,
+          role: 'super_admin',
+          title: 'Super Admin',
+          patientId: `fb-${fbUser.uid}`,
+          avatar: fbUser.photoURL || 'https://images.unsplash.com/photo-1622253692010-333f2da6031d?auto=format&fit=crop&q=80&w=400',
+          memberSince: 'Firebase Super Admin',
         };
       } else {
         throw new Error('No administrator account found with this Email or Username.');
@@ -999,6 +1022,7 @@ export const AuthProvider = ({ children }) => {
     } catch {}
     setUser(null);
     setIsAuthenticated(false);
+    signOut(auth).catch(() => {});
   };
 
   const updateProfile = (updatedFields) => {

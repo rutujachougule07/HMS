@@ -331,10 +331,15 @@ export default function Login({ defaultRole }) {
         showToast(`Welcome to ${hospName} Dashboard!`, 'success');
         navigate('/hospital/dashboard', { replace: true });
       } else if (activeRole === 'admin') {
-        const loggedAdmin = adminLogin(targetIdentifier, targetPassword);
-        await login(loggedAdmin.email || targetIdentifier, targetPassword, 'admin');
+        const loggedAdmin = await adminLogin(targetIdentifier, targetPassword);
+        await login(
+          loggedAdmin.email || targetIdentifier,
+          targetPassword,
+          loggedAdmin.role || 'super_admin',
+          loggedAdmin
+        );
         showToast(`Welcome to INOCARE 360 ${loggedAdmin.roleLabel || 'Admin'} Portal!`, 'success');
-        navigate('/superadmin/dashboard', { replace: true });
+        navigate(loggedAdmin.role === 'super_admin' ? '/superadmin/dashboard' : '/admin/dashboard', { replace: true });
       } else if (activeRole === 'lab') {
         await login(targetIdentifier, targetPassword, 'lab_admin');
         showToast('Welcome to INOCARE Diagnostic Laboratory Portal!', 'success');

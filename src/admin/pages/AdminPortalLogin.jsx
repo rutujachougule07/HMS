@@ -34,8 +34,8 @@ export default function AdminPortalLogin({ roleCode = 'admin', redirectTo = '/ad
 
     setLoading(true);
     try {
-      const loggedAdmin = adminLogin(targetIdentifier, password, roleCode);
-      await login(loggedAdmin.email || targetIdentifier, password, roleCode);
+      const loggedAdmin = await adminLogin(targetIdentifier, password, roleCode);
+      await login(loggedAdmin.email || targetIdentifier, password, roleCode, loggedAdmin);
       showToast(`Welcome, ${loggedAdmin.fullName || loggedAdmin.name || 'Administrator'}!`, 'success');
       navigate(redirectTo, { replace: true });
     } catch (err) {

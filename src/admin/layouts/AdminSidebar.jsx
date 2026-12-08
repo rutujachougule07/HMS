@@ -22,6 +22,8 @@ import {
   MessageSquare,
   Globe,
   LayoutTemplate,
+  Bell,
+  Settings,
 } from 'lucide-react';
 import { useAdmin } from '../context/AdminContext';
 import { useAuth } from '../../context/AuthContext';
@@ -220,6 +222,35 @@ export default function AdminSidebar({ isCollapsed, setIsCollapsed }) {
           module: 'inquiries',
           badge: newInquiriesCount > 0 ? newInquiriesCount : null,
           badgeColor: '#EF4444',
+        },
+      ],
+    },
+    {
+      heading: 'System & Analytics',
+      items: [
+        {
+          to: `${basePath}/reports`,
+          label: 'Reports & Analytics',
+          icon: BarChart3,
+          module: 'reports',
+        },
+        {
+          to: `${basePath}/notifications`,
+          label: 'Notifications',
+          icon: Bell,
+          module: 'notifications',
+        },
+        {
+          to: `${basePath}/roles-permissions`,
+          label: 'Roles & Permissions',
+          icon: ShieldCheck,
+          module: 'roles-permissions',
+        },
+        {
+          to: `${basePath}/settings`,
+          label: 'System Settings',
+          icon: Settings,
+          module: 'settings',
         },
       ],
     },
