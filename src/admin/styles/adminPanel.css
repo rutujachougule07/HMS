@@ -1,0 +1,118 @@
+/* Shared Admin Panel UI Utility Classes for Super Admin Pages */
+.ap-tabs-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid #E2E8F0;
+  margin-bottom: 20px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.ap-tab-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  font-size: 13px;
+  font-weight: 600;
+  color: #64748B;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.ap-tab-item:hover {
+  color: #0D47A1;
+}
+
+.ap-tab-item.active {
+  color: #0D47A1;
+  font-weight: 700;
+  border-bottom-color: #0D47A1;
+}
+
+.ap-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 9px 16px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.ap-btn-sm {
+  padding: 6px 10px;
+  font-size: 12px;
+  border-radius: 6px;
+}
+
+.ap-btn-primary {
+  background-color: #0D47A1;
+  color: #FFFFFF;
+}
+
+.ap-btn-primary:hover {
+  background-color: #1565C0;
+}
+
+.ap-btn-secondary {
+  background-color: #FFFFFF;
+  color: #475569;
+  border-color: #CBD5E1;
+}
+
+.ap-btn-secondary:hover {
+  background-color: #F8FAFC;
+}
+
+.ap-btn-outline-primary {
+  background-color: #EFF6FF;
+  color: #0D47A1;
+  border-color: #BFDBFE;
+}
+
+.ap-btn-danger {
+  background-color: #DC2626;
+  color: #FFFFFF;
+}
+
+.ap-btn-danger:hover {
+  background-color: #B91C1C;
+}
+
+.ap-btn-success {
+  background-color: #16A34A;
+  color: #FFFFFF;
+}
+
+.ap-btn-success:hover {
+  background-color: #15803D;
+}
+
+.ap-input,
+.ap-select,
+.ap-textarea {
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid #CBD5E1;
+  background-color: #FFFFFF;
+  font-size: 13px;
+  color: #0F172A;
+  outline: none;
+}
+
+.ap-input:focus,
+.ap-select:focus,
+.ap-textarea:focus {
+  border-color: #0D47A1;
+}
