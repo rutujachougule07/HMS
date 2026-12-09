@@ -205,6 +205,7 @@ export default function Header() {
       >
         {/* Brand Logo - cleanly anchored on the left */}
         <Link
+          id="site-navbar-logo"
           to="/"
           onClick={(e) => {
             e.preventDefault();

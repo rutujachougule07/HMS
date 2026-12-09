@@ -1,10 +1,12 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { useOutletContext, useNavigate, Link } from 'react-router-dom';
 import { DOCTORS, SERVICES, WHY_CHOOSE_US, HOW_IT_WORKS } from '../data/mockData';
 import ServiceCard from '../components/ServiceCard';
 import DoctorCard from '../components/DoctorCard';
+import IntroVideoDialog from '../components/IntroVideoDialog';
 import { useLanguage } from '../context/LanguageContext';
 import heroClinicalBg from '../assets/images/hero-clinical-bg.jpg';
+import heroBgVideo from '../assets/videos/hero-bg.mp4';
 import medicalCommandCenterImg from '../assets/images/medical-command-center.jpg';
 import {
   Calendar,
@@ -42,6 +44,8 @@ import { useData } from '../context/DataContext';
 import { useAdmin } from '../admin/context/AdminContext';
 import { isPubliclyVisibleDoctor, normalizeDoctorRecord } from '../utils/doctorSync';
 import { INITIAL_HERO_CONTENT } from '../admin/data/adminMockData';
+
+let hasShownOpeningIntro = false;
 
 const HEALTH_HUB_CARDS = [
   {
@@ -176,6 +180,51 @@ export default function Home() {
     }),
     [adminCtx?.heroContent, heroOverride]
   );
+
+  const heroVideoRef = useRef(null);
+  const isHeroVideoMode =
+    heroData.backgroundMode !== 'gradient' && heroData.backgroundMode !== 'image';
+  const [isHeroVideoPaused, setIsHeroVideoPaused] = useState(() =>
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+  const [isIntroOpen, setIsIntroOpen] = useState(() => {
+    if (hasShownOpeningIntro) return false;
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (prefersReduced) return false;
+    hasShownOpeningIntro = true;
+    return true;
+  });
+  const handleIntroClose = useCallback(() => setIsIntroOpen(false), []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mediaQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const handleChange = (event) => {
+      setIsHeroVideoPaused(event.matches);
+    };
+    mediaQuery.addEventListener('change', handleChange);
+    return () => mediaQuery.removeEventListener('change', handleChange);
+  }, []);
+
+  useEffect(() => {
+    const video = heroVideoRef.current;
+    if (!video || !isHeroVideoMode) return;
+    if (isHeroVideoPaused) {
+      video.pause();
+    } else {
+      const playPromise = video.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => {
+          setIsHeroVideoPaused(true);
+        });
+      }
+    }
+  }, [isHeroVideoPaused, isHeroVideoMode]);
   const currentDoctors = useMemo(() => {
     const source = adminCtx ? (adminCtx.doctors || []) : DOCTORS;
     return source.filter(isPubliclyVisibleDoctor).map((doc) => normalizeDoctorRecord(doc));
@@ -357,11 +406,28 @@ export default function Home() {
             }}
             aria-hidden="true"
           />
-        ) : (
+        ) : heroData.backgroundMode === 'image' ? (
           <img
             src={heroData.backgroundImageUrl || heroClinicalBg}
-            alt="Hospital Banner"
+            alt=""
             className="hero__video"
+            width={1920}
+            height={1080}
+            fetchPriority="high"
+            aria-hidden="true"
+          />
+        ) : (
+          <video
+            ref={heroVideoRef}
+            className="hero__video"
+            src={heroBgVideo}
+            autoPlay={!isHeroVideoPaused}
+            muted
+            loop
+            playsInline
+            preload="auto"
+            width={1920}
+            height={1080}
             aria-hidden="true"
           />
         )}
@@ -416,9 +482,7 @@ export default function Home() {
         </a>
       </section>
 
-      {/* ========================================================= */}
-      {/* G. HEALTH EDUCATION & MEDICAL KNOWLEDGE HUB (CMS DYNAMIC) */}
-      
+      <IntroVideoDialog isOpen={isIntroOpen} onClose={handleIntroClose} />
 
       {/* ========================================================= */}
       {/* C. OUR SERVICES SECTION */}

@@ -1,0 +1,1708 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model (INOCARE 360 Hospital Management System)
+    // ===============================================================
+    //
+    // Sync Metadata (appended by src/services/firestoreSync.js):
+    //   - _docId: string (optional, 1..120 chars)
+    //   - _orderIndex: number (optional, 0..1000000)
+    //   - _updatedAt: string (optional, <= 50 chars)
+    //
+    // 1. Public UI Configs (`app_configs/{configId}`)
+    //   - key: string (required, 1..120 chars)
+    //   - value: map | list | string | number | bool | null (bounded)
+    //   - updatedAt: string (optional, <= 50 chars)
+    //
+    // 2. Public CMS Collections (`cms_articles`, `cms_categories`, `cms_blogs`,
+    //    `cms_diseases`, `cms_treatments`, `cms_videos`, `cms_media`)
+    //   - id, slug, title/name, category, status, summary, description, content,
+    //     image/thumbnailUrl/url, videoUrl, author, tags, views, featured, etc.
+    //
+    // 3. Public Directory & Catalogs (`doctors`, `hospitals`, `labs`, `pharmacies`,
+    //    `lab_tests`, `admin_lab_tests`, `admin_lab_categories`,
+    //    `pharmacy_medicines`, `admin_medicines`, `admin_medicine_categories`)
+    //   - Never store plaintext `password`, `confirmPassword`, or `temporaryPassword`.
+    //
+    // 4. Auth, Onboarding & RBAC (`users`, `admins`, `roles`)
+    //   - `users/{userId}`: PII + role + approvalStatus. Owner-only / Admin read.
+    //     Self-registration cannot assign admin/super_admin or self-approve provider roles.
+    //   - `admins/{adminId}`: Super Admin managed administrative accounts.
+    //   - `roles/{roleId}`: Super Admin managed RBAC permission matrices.
+    //
+    // 5. Public Contact Inquiries (`inquiries/{inquiryId}`)
+    //   - Unauthenticated or authenticated create with status == 'New'.
+    //   - Admin-only read, update, delete.
+    //
+    // 6. Clinical, Patient, Hospital, Doctor, Lab, Pharmacy & Operational Collections
+    //   - `patients`, `appointments`, `admin_appointments`, `emergencies`, `ambulances`,
+    //     `admin_notifications`, `audit_logs`, `admin_payments`,
+    //     `patient_records`, `patient_prescriptions`, `patient_payments`, `patient_notifications`,
+    //     `hospital_patients`, `hospital_admissions`, `admin_hospital_admissions`,
+    //     `hospital_discharges`, `hospital_beds`, `hospital_doctors`, `hospital_staff`,
+    //     `admin_hospital_staff`, `hospital_appointments`, `hospital_records`,
+    //     `hospital_bills`, `hospital_notifications`,
+    //     `doctor_appointments`, `doctor_patients`, `doctor_prescriptions`,
+    //     `doctor_consultations`, `doctor_reports`,
+    //     `lab_bookings`, `admin_lab_bookings`, `lab_samples`, `lab_processing`,
+    //     `lab_reports`, `lab_payments`,
+    //     `pharmacy_inventory`, `pharmacy_expiry`, `pharmacy_orders`,
+    //     `admin_pharmacy_orders`, `pharmacy_prescriptions`, `pharmacy_bills`,
+    //     `pharmacy_deliveries`
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Core Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() &&
+             resource != null &&
+             'uid' in resource.data &&
+             resource.data.uid == request.auth.uid;
+    }
+
+    function isUidOwner(data) {
+      return isAuthenticated() &&
+             data != null &&
+             (('uid' in data && data.uid == request.auth.uid) ||
+              ('patientUid' in data && data.patientUid == request.auth.uid) ||
+              ('userId' in data && data.userId == request.auth.uid));
+    }
+
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+             request.resource.data.uid == request.auth.uid;
+    }
+
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+             (resource != null && request.resource.data.uid == resource.data.uid);
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function validStringLength(field, minLen, maxLen) {
+      return field in request.resource.data &&
+             request.resource.data[field] is string &&
+             request.resource.data[field].size() >= minLen &&
+             request.resource.data[field].size() <= maxLen;
+    }
+
+    function isValidOptionalString(field, minLen, maxLen) {
+      return !(field in request.resource.data) ||
+             request.resource.data[field] == null ||
+             (request.resource.data[field] is string &&
+              request.resource.data[field].size() >= minLen &&
+              request.resource.data[field].size() <= maxLen);
+    }
+
+    function validReqStr(data, field, minLen, maxLen) {
+      return field in data &&
+             data[field] is string &&
+             data[field].size() >= minLen &&
+             data[field].size() <= maxLen;
+    }
+
+    function validOptStr(data, field, maxLen) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function validOptNum(data, field, minVal, maxVal) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function validOptBool(data, field) {
+      return !(field in data) ||
+             data[field] == null ||
+             data[field] is bool;
+    }
+
+    function validOptList(data, field, maxItems) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is list && data[field].size() <= maxItems);
+    }
+
+    function validOptMap(data, field, maxKeys) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is map && data[field].keys().size() <= maxKeys);
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+             email.size() <= 160 &&
+             email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidUrl(url) {
+      return url is string &&
+             url.size() <= 1000 &&
+             (url.matches("^https://.*") ||
+              url.matches("^http://.*") ||
+              url.matches("^/.*"));
+    }
+
+    function validOptUrl(data, field) {
+      return !(field in data) ||
+             data[field] == null ||
+             data[field] == '' ||
+             isValidUrl(data[field]);
+    }
+
+    function isValidDateString(dateStr) {
+      return dateStr is string &&
+             dateStr.size() <= 50 &&
+             dateStr.matches("^\\d{4}-\\d{2}-\\d{2}.*$");
+    }
+
+    function isPositive(field) {
+      return field in request.resource.data &&
+             request.resource.data[field] is number &&
+             request.resource.data[field] > 0;
+    }
+
+    function isValidList(listVal, maxSize) {
+      return listVal is list && listVal.size() <= maxSize;
+    }
+
+    function isValidMap(mapData, allowedKeys) {
+      return mapData is map && mapData.keys().hasOnly(allowedKeys);
+    }
+
+    function isRecent(time) {
+      return time is timestamp &&
+             time > request.time - duration.value(5, 'm') &&
+             time <= request.time;
+    }
+
+    function noPlaintextCredentials(data) {
+      return !('password' in data) &&
+             !('confirmPassword' in data) &&
+             !('temporaryPassword' in data);
+    }
+
+    function validSyncMeta(data) {
+      return validOptStr(data, '_docId', 120) &&
+             validOptNum(data, '_orderIndex', 0, 1000000) &&
+             validOptStr(data, '_updatedAt', 50) &&
+             validOptStr(data, 'uid', 128) &&
+             validOptStr(data, 'patientUid', 128) &&
+             validOptStr(data, 'userId', 128) &&
+             validOptStr(data, 'createdAt', 60) &&
+             validOptStr(data, 'updatedAt', 60);
+    }
+
+    // ===============================================================
+    // RBAC & Authority Helpers (Zero Client-Side Escalation)
+    // ===============================================================
+
+    function isBootstrapSuperAdmin() {
+      return isAuthenticated() &&
+             request.auth.token.email == 'admin@inocare360.com' &&
+             request.auth.token.email_verified == true;
+    }
+
+    function isSuperAdmin() {
+      return isBootstrapSuperAdmin() ||
+             (isAuthenticated() &&
+              (request.auth.token.role == 'super_admin' ||
+               request.auth.token.super_admin == true)) ||
+             (isAuthenticated() &&
+              exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+              get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.status == 'Active' &&
+              get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'super_admin');
+    }
+
+    function isPlatformAdmin() {
+      return isSuperAdmin() ||
+             (isAuthenticated() &&
+              (request.auth.token.admin == true ||
+               request.auth.token.role in [
+                 'admin', 'super_admin', 'content_admin',
+                 'support_admin', 'operations_admin'
+               ])) ||
+             (isAuthenticated() &&
+              exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+              get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.status == 'Active' &&
+              get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role in [
+                'admin', 'super_admin', 'content_admin',
+                'support_admin', 'operations_admin'
+              ]);
+    }
+
+    function hasApprovedUserRole(allowedRoles) {
+      return isAuthenticated() &&
+             ((request.auth.token.role in allowedRoles) ||
+              (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+               get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in allowedRoles &&
+               get(/databases/$(database)/documents/users/$(request.auth.uid)).data.approvalStatus == 'Approved' &&
+               get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'Active'));
+    }
+
+    function isDoctor() {
+      return isPlatformAdmin() || hasApprovedUserRole(['doctor']);
+    }
+
+    function isHospitalAdmin() {
+      return isPlatformAdmin() || hasApprovedUserRole(['hospital_admin', 'hospital']);
+    }
+
+    function isLabAdmin() {
+      return isPlatformAdmin() || hasApprovedUserRole(['lab_admin', 'lab']);
+    }
+
+    function isPharmacyAdmin() {
+      return isPlatformAdmin() || hasApprovedUserRole(['pharmacy_admin', 'pharmacy']);
+    }
+
+    function isClinicalStaff() {
+      return isPlatformAdmin() ||
+             isDoctor() ||
+             isHospitalAdmin() ||
+             isLabAdmin() ||
+             isPharmacyAdmin();
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update)
+    // ===============================================================
+
+    function isPublicConfigKey(configId) {
+      return configId in [
+        'inocare_hero_content',
+        'inocare_about_content',
+        'inocare_contact_content',
+        'inocare_services',
+        'inocare_services_content',
+        'inocare_health_hub_config'
+      ];
+    }
+
+    function isValidAppConfig(data, configId) {
+      return hasOnlyAllowedFields(['key', 'value', 'updatedAt']) &&
+             hasRequiredFields(['key', 'value']) &&
+             validReqStr(data, 'key', 1, 120) &&
+             data.key == configId &&
+             validOptStr(data, 'updatedAt', 50) &&
+             ((data.value is string && data.value.size() <= 50000) ||
+              (data.value is list && data.value.size() <= 200) ||
+              (data.value is map && data.value.keys().size() <= 100) ||
+              data.value is number ||
+              data.value is bool ||
+              data.value == null);
+    }
+
+    function isValidCmsDoc(data) {
+      return noPlaintextCredentials(data) &&
+             data.keys().size() <= 45 &&
+             validSyncMeta(data) &&
+             hasOnlyAllowedFields([
+               'id', 'slug', 'title', 'name', 'category', 'categorySlug', 'status',
+               'summary', 'description', 'content', 'excerpt', 'author', 'authorRole',
+               'authorImage', 'publishedDate', 'scheduledDate', 'readTime', 'featured',
+               'views', 'tags', 'image', 'thumbnail', 'thumbnailUrl', 'url', 'videoUrl',
+               'duration', 'color', 'icon', 'itemCount', 'symptoms', 'causes', 'riskFactors',
+               'prevention', 'diagnosis', 'treatmentOptions', 'procedures', 'recoveryTime',
+               'costRange', 'department', 'specialty', 'keyPoints', 'faqs', 'sections',
+               'type', 'mimeType', 'fileSize', 'alt', 'uploadedBy', 'date',
+               '_docId', '_orderIndex', '_updatedAt', 'uid', 'createdAt', 'updatedAt'
+             ]) &&
+             validOptStr(data, 'id', 120) &&
+             validOptStr(data, 'slug', 160) &&
+             validOptStr(data, 'title', 300) &&
+             validOptStr(data, 'name', 200) &&
+             validOptStr(data, 'category', 120) &&
+             validOptStr(data, 'categorySlug', 120) &&
+             validOptStr(data, 'status', 40) &&
+             validOptStr(data, 'summary', 2000) &&
+             validOptStr(data, 'description', 10000) &&
+             validOptStr(data, 'content', 50000) &&
+             validOptStr(data, 'excerpt', 1000) &&
+             validOptStr(data, 'author', 120) &&
+             validOptStr(data, 'authorRole', 160) &&
+             validOptUrl(data, 'authorImage') &&
+             validOptUrl(data, 'image') &&
+             validOptUrl(data, 'thumbnail') &&
+             validOptUrl(data, 'thumbnailUrl') &&
+             validOptUrl(data, 'url') &&
+             validOptUrl(data, 'videoUrl') &&
+             validOptStr(data, 'publishedDate', 40) &&
+             validOptStr(data, 'scheduledDate', 40) &&
+             validOptStr(data, 'readTime', 40) &&
+             validOptStr(data, 'duration', 40) &&
+             validOptStr(data, 'color', 30) &&
+             validOptStr(data, 'icon', 60) &&
+             validOptBool(data, 'featured') &&
+             validOptNum(data, 'views', 0, 100000000) &&
+             validOptNum(data, 'itemCount', 0, 100000) &&
+             validOptList(data, 'tags', 30) &&
+             validOptList(data, 'symptoms', 50) &&
+             validOptList(data, 'causes', 50) &&
+             validOptList(data, 'riskFactors', 50) &&
+             validOptList(data, 'prevention', 50) &&
+             validOptList(data, 'diagnosis', 50) &&
+             validOptList(data, 'treatmentOptions', 50) &&
+             validOptList(data, 'procedures', 50) &&
+             validOptList(data, 'keyPoints', 50) &&
+             validOptList(data, 'faqs', 30) &&
+             validOptList(data, 'sections', 30) &&
+             validOptStr(data, 'recoveryTime', 120) &&
+             validOptStr(data, 'costRange', 120) &&
+             validOptStr(data, 'department', 120) &&
+             validOptStr(data, 'specialty', 120) &&
+             validOptStr(data, 'type', 60) &&
+             validOptStr(data, 'mimeType', 100) &&
+             validOptStr(data, 'fileSize', 40) &&
+             validOptStr(data, 'alt', 250) &&
+             validOptStr(data, 'uploadedBy', 120) &&
+             validOptStr(data, 'date', 40);
+    }
+
+    function isValidDirectoryDoctor(data) {
+      return noPlaintextCredentials(data) &&
+             data.keys().size() <= 45 &&
+             validSyncMeta(data) &&
+             hasOnlyAllowedFields([
+               'id', 'name', 'title', 'specialty', 'specialization', 'qualification',
+               'qualificationSubtitle', 'experience', 'experienceYears',
+               'registrationNumber', 'registrationAuthority', 'badgeText',
+               'email', 'phone', 'rating', 'reviewsCount', 'availability', 'timing',
+               'fee', 'feeNumeric', 'hospital', 'hospitalId', 'hospitalName',
+               'department', 'address', 'city', 'image', 'avatar', 'bio', 'education',
+               'availableSlots', 'approvalStatus', 'accountStatus', 'status',
+               'joinedDate', 'rejectionReason', 'languages', 'consultationTypes',
+               'isActive', 'verified', 'featured', 'licenseNumber',
+               '_docId', '_orderIndex', '_updatedAt', 'uid', 'createdAt', 'updatedAt'
+             ]) &&
+             validReqStr(data, 'name', 2, 160) &&
+             validOptStr(data, 'id', 120) &&
+             validOptStr(data, 'title', 200) &&
+             validOptStr(data, 'specialty', 120) &&
+             validOptStr(data, 'specialization', 120) &&
+             validOptStr(data, 'qualification', 300) &&
+             validOptStr(data, 'qualificationSubtitle', 300) &&
+             validOptStr(data, 'experience', 100) &&
+             validOptNum(data, 'experienceYears', 0, 80) &&
+             validOptStr(data, 'registrationNumber', 100) &&
+             validOptStr(data, 'registrationAuthority', 250) &&
+             validOptStr(data, 'badgeText', 100) &&
+             (!('email' in data) || data.email == null || data.email == '' || isValidEmail(data.email)) &&
+             validOptStr(data, 'phone', 35) &&
+             validOptNum(data, 'rating', 0, 5) &&
+             validOptNum(data, 'reviewsCount', 0, 1000000) &&
+             validOptStr(data, 'availability', 120) &&
+             validOptStr(data, 'timing', 120) &&
+             validOptStr(data, 'fee', 40) &&
+             validOptNum(data, 'feeNumeric', 0, 1000000) &&
+             validOptStr(data, 'hospital', 200) &&
+             validOptStr(data, 'hospitalId', 120) &&
+             validOptStr(data, 'hospitalName', 200) &&
+             validOptStr(data, 'department', 120) &&
+             validOptStr(data, 'address', 300) &&
+             validOptStr(data, 'city', 100) &&
+             validOptUrl(data, 'image') &&
+             validOptUrl(data, 'avatar') &&
+             validOptStr(data, 'bio', 3000) &&
+             validOptStr(data, 'education', 300) &&
+             validOptList(data, 'availableSlots', 40) &&
+             validOptStr(data, 'approvalStatus', 50) &&
+             validOptStr(data, 'accountStatus', 50) &&
+             validOptStr(data, 'status', 40) &&
+             validOptStr(data, 'joinedDate', 40) &&
+             validOptStr(data, 'rejectionReason', 500) &&
+             validOptList(data, 'languages', 20) &&
+             validOptList(data, 'consultationTypes', 10) &&
+             validOptBool(data, 'isActive') &&
+             validOptBool(data, 'verified') &&
+             validOptBool(data, 'featured') &&
+             validOptStr(data, 'licenseNumber', 100);
+    }
+
+    function isValidDirectoryFacility(data) {
+      return noPlaintextCredentials(data) &&
+             data.keys().size() <= 45 &&
+             validSyncMeta(data) &&
+             hasOnlyAllowedFields([
+               'id', 'name', 'code', 'type', 'hospitalType', 'city', 'state', 'pincode',
+               'address', 'phone', 'contact', 'contactNumber', 'emergencyHelpline',
+               'email', 'website', 'accreditation', 'registrationNumber', 'licenseNumber',
+               'pharmacistRegNo', 'gstNumber', 'establishedYear', 'rating',
+               'totalBeds', 'beds', 'availableBeds', 'icuBeds', 'emergencyBeds',
+               'emergencyAvailable', 'approvalStatus', 'accountStatus', 'status',
+               'rejectionReason', 'adminName', 'adminEmail', 'adminPhone',
+               'ownerName', 'headDoctor', 'manager', 'pharmacistDetails',
+               'labUserId', 'pharmacyUserId', 'availableTestsCount',
+               'sampleCollectionHome', 'turnaroundTimeAvg', 'openingClosingTime',
+               'deliveryAvailability', 'workingHours', 'description',
+               'departments', 'facilities', 'availableServices', 'image', 'logo',
+               'isVerified', 'verificationBadge',
+               '_docId', '_orderIndex', '_updatedAt', 'uid', 'createdAt', 'updatedAt'
+             ]) &&
+             validReqStr(data, 'name', 2, 200) &&
+             validOptStr(data, 'id', 120) &&
+             validOptStr(data, 'code', 80) &&
+             validOptStr(data, 'type', 120) &&
+             validOptStr(data, 'hospitalType', 120) &&
+             validOptStr(data, 'city', 100) &&
+             validOptStr(data, 'state', 100) &&
+             validOptStr(data, 'pincode', 20) &&
+             validOptStr(data, 'address', 400) &&
+             validOptStr(data, 'phone', 40) &&
+             validOptStr(data, 'contact', 40) &&
+             validOptStr(data, 'contactNumber', 40) &&
+             validOptStr(data, 'emergencyHelpline', 60) &&
+             (!('email' in data) || data.email == null || data.email == '' || isValidEmail(data.email)) &&
+             validOptUrl(data, 'website') &&
+             validOptStr(data, 'accreditation', 250) &&
+             validOptStr(data, 'registrationNumber', 120) &&
+             validOptStr(data, 'licenseNumber', 120) &&
+             validOptStr(data, 'pharmacistRegNo', 120) &&
+             validOptStr(data, 'gstNumber', 40) &&
+             validOptNum(data, 'rating', 0, 5) &&
+             validOptNum(data, 'totalBeds', 0, 50000) &&
+             validOptNum(data, 'beds', 0, 50000) &&
+             validOptNum(data, 'availableBeds', 0, 50000) &&
+             validOptNum(data, 'icuBeds', 0, 10000) &&
+             validOptNum(data, 'emergencyBeds', 0, 10000) &&
+             validOptBool(data, 'emergencyAvailable') &&
+             validOptStr(data, 'approvalStatus', 50) &&
+             validOptStr(data, 'accountStatus', 50) &&
+             validOptStr(data, 'status', 40) &&
+             validOptStr(data, 'rejectionReason', 500) &&
+             validOptStr(data, 'adminName', 160) &&
+             (!('adminEmail' in data) || data.adminEmail == null || data.adminEmail == '' || isValidEmail(data.adminEmail)) &&
+             validOptStr(data, 'adminPhone', 40) &&
+             validOptStr(data, 'ownerName', 160) &&
+             validOptStr(data, 'headDoctor', 160) &&
+             validOptStr(data, 'manager', 160) &&
+             validOptStr(data, 'pharmacistDetails', 250) &&
+             validOptStr(data, 'labUserId', 120) &&
+             validOptStr(data, 'pharmacyUserId', 120) &&
+             validOptNum(data, 'availableTestsCount', 0, 100000) &&
+             validOptBool(data, 'sampleCollectionHome') &&
+             validOptStr(data, 'turnaroundTimeAvg', 60) &&
+             validOptStr(data, 'openingClosingTime', 120) &&
+             validOptStr(data, 'deliveryAvailability', 200) &&
+             validOptStr(data, 'workingHours', 200) &&
+             validOptStr(data, 'description', 3000) &&
+             validOptList(data, 'departments', 60) &&
+             validOptList(data, 'facilities', 60) &&
+             validOptList(data, 'availableServices', 60) &&
+             validOptUrl(data, 'image') &&
+             validOptUrl(data, 'logo') &&
+             validOptBool(data, 'isVerified') &&
+             validOptStr(data, 'verificationBadge', 160);
+    }
+
+    function isValidCatalogItem(data) {
+      return noPlaintextCredentials(data) &&
+             data.keys().size() <= 45 &&
+             validSyncMeta(data) &&
+             hasOnlyAllowedFields([
+               'id', 'code', 'name', 'title', 'testName', 'category', 'categoryId',
+               'description', 'price', 'finalPrice', 'mrp', 'discount', 'discountPrice',
+               'fee', 'sampleType', 'turnaroundTime', 'fastingRequired', 'preparation',
+               'parameters', 'labId', 'labName', 'labEmail', 'pharmacyId', 'pharmacyName',
+               'manufacturer', 'composition', 'dosageForm', 'strength', 'packSize',
+               'stock', 'minStock', 'prescriptionRequired', 'status', 'isActive',
+               'image', 'icon', 'color', 'itemCount', 'slug', 'tags', 'homeCollection',
+               '_docId', '_orderIndex', '_updatedAt', 'uid', 'createdAt', 'updatedAt'
+             ]) &&
+             validOptStr(data, 'id', 120) &&
+             validOptStr(data, 'code', 80) &&
+             validOptStr(data, 'name', 200) &&
+             validOptStr(data, 'title', 200) &&
+             validOptStr(data, 'testName', 200) &&
+             validOptStr(data, 'category', 120) &&
+             validOptStr(data, 'categoryId', 120) &&
+             validOptStr(data, 'description', 3000) &&
+             validOptNum(data, 'price', 0, 10000000) &&
+             validOptNum(data, 'finalPrice', 0, 10000000) &&
+             validOptNum(data, 'mrp', 0, 10000000) &&
+             validOptNum(data, 'discount', 0, 100) &&
+             validOptNum(data, 'discountPrice', 0, 10000000) &&
+             (!('fee' in data) || data.fee == null || (data.fee is string && data.fee.size() <= 40) || (data.fee is number && data.fee >= 0 && data.fee <= 10000000)) &&
+             validOptNum(data, 'stock', 0, 10000000) &&
+             validOptNum(data, 'minStock', 0, 1000000) &&
+             validOptNum(data, 'itemCount', 0, 100000) &&
+             validOptStr(data, 'sampleType', 120) &&
+             validOptStr(data, 'turnaroundTime', 120) &&
+             validOptBool(data, 'fastingRequired') &&
+             validOptBool(data, 'prescriptionRequired') &&
+             validOptBool(data, 'isActive') &&
+             validOptBool(data, 'homeCollection') &&
+             validOptStr(data, 'preparation', 1000) &&
+             validOptList(data, 'parameters', 100) &&
+             validOptStr(data, 'labId', 120) &&
+             validOptStr(data, 'labName', 200) &&
+             (!('labEmail' in data) || data.labEmail == null || data.labEmail == '' || isValidEmail(data.labEmail)) &&
+             validOptStr(data, 'pharmacyId', 120) &&
+             validOptStr(data, 'pharmacyName', 200) &&
+             validOptStr(data, 'manufacturer', 200) &&
+             validOptStr(data, 'composition', 500) &&
+             validOptStr(data, 'dosageForm', 100) &&
+             validOptStr(data, 'strength', 100) &&
+             validOptStr(data, 'packSize', 100) &&
+             validOptStr(data, 'status', 50) &&
+             validOptUrl(data, 'image') &&
+             validOptStr(data, 'icon', 60) &&
+             validOptStr(data, 'color', 30) &&
+             validOptStr(data, 'slug', 160) &&
+             validOptList(data, 'tags', 30);
+    }
+
+    function isValidUserPayload(data) {
+      return noPlaintextCredentials(data) &&
+             data.keys().size() <= 45 &&
+             validSyncMeta(data) &&
+             hasOnlyAllowedFields([
+               'id', 'uid', 'fullName', 'name', 'hospitalName', 'pharmacyName', 'labName',
+               'email', 'phone', 'dob', 'gender', 'bloodGroup', 'emergencyContact',
+               'role', 'title', 'patientId', 'code', 'hospitalId', 'labId', 'pharmacyId',
+               'registrationNumber', 'hospitalType', 'type', 'specialty', 'hospital',
+               'totalBeds', 'availableBeds', 'city', 'state', 'address', 'accreditation',
+               'emergencyAvailable', 'approvalStatus', 'accountStatus', 'status',
+               'registeredDate', 'createdAt', 'memberSince', 'avatar', 'isFirebaseAuth',
+               'rejectionReason',
+               '_docId', '_orderIndex', '_updatedAt', 'updatedAt'
+             ]) &&
+             hasRequiredFields(['email', 'role']) &&
+             validReqStr(data, 'email', 5, 160) &&
+             isValidEmail(data.email) &&
+             validOptStr(data, 'id', 120) &&
+             validOptStr(data, 'fullName', 160) &&
+             validOptStr(data, 'name', 160) &&
+             validOptStr(data, 'hospitalName', 200) &&
+             validOptStr(data, 'pharmacyName', 200) &&
+             validOptStr(data, 'labName', 200) &&
+             validOptStr(data, 'phone', 40) &&
+             validOptStr(data, 'dob', 30) &&
+             validOptStr(data, 'gender', 40) &&
+             validOptStr(data, 'bloodGroup', 30) &&
+             validOptStr(data, 'emergencyContact', 80) &&
+             data.role in [
+               'patient', 'doctor', 'hospital', 'hospital_admin',
+               'lab', 'lab_admin', 'pharmacy', 'pharmacy_admin',
+               'admin', 'super_admin'
+             ] &&
+             validOptStr(data, 'title', 160) &&
+             validOptStr(data, 'patientId', 80) &&
+             validOptStr(data, 'code', 80) &&
+             validOptStr(data, 'hospitalId', 120) &&
+             validOptStr(data, 'labId', 120) &&
+             validOptStr(data, 'pharmacyId', 120) &&
+             validOptStr(data, 'registrationNumber', 120) &&
+             validOptStr(data, 'hospitalType', 120) &&
+             validOptStr(data, 'type', 120) &&
+             validOptStr(data, 'specialty', 120) &&
+             validOptStr(data, 'hospital', 200) &&
+             validOptNum(data, 'totalBeds', 0, 50000) &&
+             validOptNum(data, 'availableBeds', 0, 50000) &&
+             validOptStr(data, 'city', 100) &&
+             validOptStr(data, 'state', 100) &&
+             validOptStr(data, 'address', 400) &&
+             validOptStr(data, 'accreditation', 250) &&
+             validOptBool(data, 'emergencyAvailable') &&
+             validOptStr(data, 'approvalStatus', 60) &&
+             validOptStr(data, 'accountStatus', 60) &&
+             validOptStr(data, 'status', 40) &&
+             validOptStr(data, 'registeredDate', 40) &&
+             validOptStr(data, 'memberSince', 60) &&
+             validOptUrl(data, 'avatar') &&
+             validOptBool(data, 'isFirebaseAuth') &&
+             validOptStr(data, 'rejectionReason', 500);
+    }
+
+    function isValidUserCreate(data, userId) {
+      return isValidUserPayload(data) &&
+             (isPlatformAdmin() ||
+              (isOwner(userId) &&
+               uidUnchanged() &&
+               data.role in [
+                 'patient', 'doctor', 'hospital', 'hospital_admin',
+                 'lab', 'lab_admin', 'pharmacy', 'pharmacy_admin'
+               ] &&
+               ((data.role == 'patient' &&
+                 (!('approvalStatus' in data) || data.approvalStatus in ['Approved', 'Pending Verification']) &&
+                 (!('status' in data) || data.status == 'Active')) ||
+                (data.role != 'patient' &&
+                 data.approvalStatus == 'Pending Verification' &&
+                 data.status == 'Pending'))));
+    }
+
+    function isValidUserUpdate(data, userId) {
+      return isValidUserPayload(data) &&
+             (isPlatformAdmin() ||
+              ((isOwner(userId) || isDocOwner()) &&
+               uidNotModified() &&
+               areImmutableFieldsUnchanged([
+                 'uid', 'role', 'approvalStatus', 'accountStatus', 'status', 'createdAt', 'patientId'
+               ])));
+    }
+
+    function isValidAdmin(data) {
+      return noPlaintextCredentials(data) &&
+             data.keys().size() <= 30 &&
+             validSyncMeta(data) &&
+             hasOnlyAllowedFields([
+               'id', 'uid', 'fullName', 'name', 'username', 'email', 'phone',
+               'mobileNumber', 'role', 'roleLabel', 'department', 'status',
+               'assignedSections', 'avatar', 'lastLogin', 'createdAt',
+               'isFirebaseAuth', '_docId', '_orderIndex', '_updatedAt', 'updatedAt'
+             ]) &&
+             hasRequiredFields(['email', 'role', 'status']) &&
+             isValidEmail(data.email) &&
+             data.role in [
+               'super_admin', 'admin', 'hospital_admin', 'lab_admin',
+               'pharmacy_admin', 'content_admin', 'support_admin', 'operations_admin'
+             ] &&
+             data.status in ['Active', 'Inactive', 'Pending', 'Suspended'] &&
+             validOptStr(data, 'id', 120) &&
+             validOptStr(data, 'fullName', 160) &&
+             validOptStr(data, 'name', 160) &&
+             validOptStr(data, 'username', 100) &&
+             validOptStr(data, 'phone', 40) &&
+             validOptStr(data, 'mobileNumber', 40) &&
+             validOptStr(data, 'roleLabel', 100) &&
+             validOptStr(data, 'department', 160) &&
+             validOptList(data, 'assignedSections', 30) &&
+             validOptUrl(data, 'avatar') &&
+             validOptStr(data, 'lastLogin', 60) &&
+             validOptBool(data, 'isFirebaseAuth');
+    }
+
+    function isValidRole(data) {
+      return noPlaintextCredentials(data) &&
+             data.keys().size() <= 15 &&
+             validSyncMeta(data) &&
+             hasOnlyAllowedFields([
+               'id', 'name', 'code', 'description', 'userCount', 'isSystem',
+               'permissions', '_docId', '_orderIndex', '_updatedAt', 'createdAt', 'updatedAt'
+             ]) &&
+             hasRequiredFields(['name', 'code', 'permissions']) &&
+             validReqStr(data, 'name', 2, 100) &&
+             validReqStr(data, 'code', 2, 60) &&
+             validOptStr(data, 'id', 120) &&
+             validOptStr(data, 'description', 500) &&
+             validOptNum(data, 'userCount', 0, 1000000) &&
+             validOptBool(data, 'isSystem') &&
+             validOptMap(data, 'permissions', 30);
+    }
+
+    function isValidInquiryCreate(data) {
+      return noPlaintextCredentials(data) &&
+             data.keys().size() <= 16 &&
+             validSyncMeta(data) &&
+             hasOnlyAllowedFields([
+               'id', 'fullName', 'email', 'phone', 'department', 'departmentLabel',
+               'message', 'status', 'submittedAt', 'timestamp', 'responseNote',
+               '_docId', '_orderIndex', '_updatedAt', 'uid'
+             ]) &&
+             hasRequiredFields(['id', 'fullName', 'email', 'message', 'status']) &&
+             validReqStr(data, 'id', 2, 120) &&
+             validReqStr(data, 'fullName', 1, 120) &&
+             isValidEmail(data.email) &&
+             validOptStr(data, 'phone', 40) &&
+             validOptStr(data, 'department', 80) &&
+             validOptStr(data, 'departmentLabel', 160) &&
+             validReqStr(data, 'message', 1, 2000) &&
+             data.status == 'New' &&
+             (!('responseNote' in data) || data.responseNote == '') &&
+             validOptStr(data, 'submittedAt', 80) &&
+             validOptNum(data, 'timestamp', 0, 9999999999999);
+    }
+
+    function isValidInquiryUpdate(data) {
+      return noPlaintextCredentials(data) &&
+             data.keys().size() <= 18 &&
+             validSyncMeta(data) &&
+             hasOnlyAllowedFields([
+               'id', 'fullName', 'email', 'phone', 'department', 'departmentLabel',
+               'message', 'status', 'submittedAt', 'timestamp', 'responseNote',
+               'respondedBy', 'respondedAt', '_docId', '_orderIndex', '_updatedAt', 'uid'
+             ]) &&
+             hasRequiredFields(['id', 'fullName', 'email', 'message', 'status']) &&
+             data.status in ['New', 'In Progress', 'Resolved', 'Closed'] &&
+             validOptStr(data, 'phone', 40) &&
+             validOptStr(data, 'department', 80) &&
+             validOptStr(data, 'departmentLabel', 160) &&
+             validOptStr(data, 'responseNote', 2000) &&
+             validOptStr(data, 'respondedBy', 160) &&
+             validOptStr(data, 'respondedAt', 60) &&
+             areImmutableFieldsUnchanged(['id', 'fullName', 'email', 'message', 'submittedAt', 'timestamp']);
+    }
+
+    function isValidNotification(data) {
+      return noPlaintextCredentials(data) &&
+             data.keys().size() <= 16 &&
+             validSyncMeta(data) &&
+             hasOnlyAllowedFields([
+               'id', 'title', 'message', 'description', 'time', 'read', 'type', 'link',
+               'uid', 'patientUid', 'userId', 'hospitalId', 'targetRole',
+               '_docId', '_orderIndex', '_updatedAt', 'createdAt'
+             ]) &&
+             hasRequiredFields(['title']) &&
+             validReqStr(data, 'title', 1, 200) &&
+             validOptStr(data, 'id', 120) &&
+             validOptStr(data, 'message', 1000) &&
+             validOptStr(data, 'description', 1000) &&
+             validOptStr(data, 'time', 60) &&
+             validOptBool(data, 'read') &&
+             validOptStr(data, 'type', 60) &&
+             validOptStr(data, 'link', 200) &&
+             validOptStr(data, 'hospitalId', 120) &&
+             validOptStr(data, 'targetRole', 60);
+    }
+
+    function isValidAuditLog(data) {
+      return noPlaintextCredentials(data) &&
+             data.keys().size() <= 16 &&
+             validSyncMeta(data) &&
+             hasOnlyAllowedFields([
+               'id', 'action', 'details', 'actor', 'actorEmail', 'actorRole', 'module',
+               'timestamp', 'time', 'date', 'ipAddress', 'severity',
+               '_docId', '_orderIndex', '_updatedAt', 'uid', 'createdAt'
+             ]) &&
+             hasRequiredFields(['action']) &&
+             validReqStr(data, 'action', 1, 200) &&
+             validOptStr(data, 'id', 120) &&
+             validOptStr(data, 'details', 2000) &&
+             validOptStr(data, 'actor', 160) &&
+             validOptStr(data, 'actorEmail', 160) &&
+             validOptStr(data, 'actorRole', 60) &&
+             validOptStr(data, 'module', 100) &&
+             validOptStr(data, 'time', 60) &&
+             validOptStr(data, 'date', 60) &&
+             validOptStr(data, 'ipAddress', 60) &&
+             validOptStr(data, 'severity', 40);
+    }
+
+    function isValidPatient(data) {
+      return noPlaintextCredentials(data) &&
+             data.keys().size() <= 40 &&
+             validSyncMeta(data) &&
+             hasOnlyAllowedFields([
+               'id', 'uid', 'patientUid', 'userId', 'patientId', 'name', 'fullName',
+               'email', 'phone', 'age', 'dob', 'gender', 'bloodGroup', 'address',
+               'city', 'emergencyContact', 'allergies', 'chronicConditions',
+               'status', 'verificationStatus', 'registrationChannel',
+               'registeredDate', 'joinedDate', 'lastLogin', 'loginDevice',
+               'ipAddress', 'avatar', 'notes', 'primaryDoctor', 'hospitalId',
+               '_docId', '_orderIndex', '_updatedAt', 'createdAt', 'updatedAt'
+             ]) &&
+             validOptStr(data, 'id', 120) &&
+             validOptStr(data, 'patientId', 80) &&
+             validOptStr(data, 'name', 160) &&
+             validOptStr(data, 'fullName', 160) &&
+             (!('email' in data) || data.email == null || data.email == '' || isValidEmail(data.email)) &&
+             validOptStr(data, 'phone', 40) &&
+             validOptNum(data, 'age', 0, 150) &&
+             validOptStr(data, 'dob', 40) &&
+             validOptStr(data, 'gender', 40) &&
+             validOptStr(data, 'bloodGroup', 30) &&
+             validOptStr(data, 'address', 400) &&
+             validOptStr(data, 'city', 100) &&
+             validOptStr(data, 'emergencyContact', 120) &&
+             validOptList(data, 'allergies', 50) &&
+             validOptList(data, 'chronicConditions', 50) &&
+             validOptStr(data, 'status', 50) &&
+             validOptStr(data, 'verificationStatus', 60) &&
+             validOptStr(data, 'registrationChannel', 120) &&
+             validOptStr(data, 'registeredDate', 40) &&
+             validOptStr(data, 'joinedDate', 40) &&
+             validOptStr(data, 'lastLogin', 80) &&
+             validOptStr(data, 'loginDevice', 120) &&
+             validOptStr(data, 'ipAddress', 60) &&
+             validOptUrl(data, 'avatar') &&
+             validOptStr(data, 'notes', 2000) &&
+             validOptStr(data, 'primaryDoctor', 160) &&
+             validOptStr(data, 'hospitalId', 120);
+    }
+
+    function isValidAppointment(data) {
+      return noPlaintextCredentials(data) &&
+             data.keys().size() <= 40 &&
+             validSyncMeta(data) &&
+             hasOnlyAllowedFields([
+               'id', 'appointmentId', 'uid', 'patientUid', 'userId',
+               'doctorId', 'doctorName', 'doctorEmail', 'doctorSpecialty', 'department',
+               'doctorImage', 'patientId', 'patientName', 'patientPhone', 'patientEmail',
+               'hospitalId', 'hospitalName', 'date', 'appointmentDate', 'time', 'timeSlot',
+               'type', 'consultationType', 'status', 'paymentStatus', 'room', 'fee',
+               'symptoms', 'reason', 'notes', 'prescriptionId',
+               '_docId', '_orderIndex', '_updatedAt', 'createdAt', 'updatedAt'
+             ]) &&
+             validOptStr(data, 'id', 120) &&
+             validOptStr(data, 'appointmentId', 120) &&
+             validOptStr(data, 'doctorId', 120) &&
+             validOptStr(data, 'doctorName', 160) &&
+             (!('doctorEmail' in data) || data.doctorEmail == null || data.doctorEmail == '' || isValidEmail(data.doctorEmail)) &&
+             validOptStr(data, 'doctorSpecialty', 120) &&
+             validOptStr(data, 'department', 120) &&
+             validOptUrl(data, 'doctorImage') &&
+             validOptStr(data, 'patientId', 80) &&
+             validOptStr(data, 'patientName', 160) &&
+             validOptStr(data, 'patientPhone', 40) &&
+             (!('patientEmail' in data) || data.patientEmail == null || data.patientEmail == '' || isValidEmail(data.patientEmail)) &&
+             validOptStr(data, 'hospitalId', 120) &&
+             validOptStr(data, 'hospitalName', 200) &&
+             validOptStr(data, 'date', 40) &&
+             validOptStr(data, 'appointmentDate', 40) &&
+             validOptStr(data, 'time', 60) &&
+             validOptStr(data, 'timeSlot', 60) &&
+             validOptStr(data, 'type', 80) &&
+             validOptStr(data, 'consultationType', 80) &&
+             validOptStr(data, 'status', 50) &&
+             validOptStr(data, 'paymentStatus', 50) &&
+             validOptStr(data, 'room', 120) &&
+             (!('fee' in data) || data.fee == null || (data.fee is string && data.fee.size() <= 40) || (data.fee is number && data.fee >= 0 && data.fee <= 10000000)) &&
+             validOptStr(data, 'symptoms', 2000) &&
+             validOptStr(data, 'reason', 1000) &&
+             validOptStr(data, 'notes', 2000) &&
+             validOptStr(data, 'prescriptionId', 120);
+    }
+
+    function isValidMedicalRecord(data) {
+      return noPlaintextCredentials(data) &&
+             data.keys().size() <= 30 &&
+             validSyncMeta(data) &&
+             hasOnlyAllowedFields([
+               'id', 'uid', 'patientUid', 'userId', 'patientId', 'patientName',
+               'title', 'doctor', 'doctorId', 'department', 'hospitalId', 'date',
+               'category', 'fileSize', 'fileType', 'fileUrl', 'summary', 'notes',
+               'diagnosis', 'status',
+               '_docId', '_orderIndex', '_updatedAt', 'createdAt', 'updatedAt'
+             ]) &&
+             validReqStr(data, 'title', 1, 250) &&
+             validOptStr(data, 'id', 120) &&
+             validOptStr(data, 'patientId', 80) &&
+             validOptStr(data, 'patientName', 160) &&
+             validOptStr(data, 'doctor', 160) &&
+             validOptStr(data, 'doctorId', 120) &&
+             validOptStr(data, 'department', 120) &&
+             validOptStr(data, 'hospitalId', 120) &&
+             validOptStr(data, 'date', 40) &&
+             validOptStr(data, 'category', 100) &&
+             validOptStr(data, 'fileSize', 40) &&
+             validOptStr(data, 'fileType', 80) &&
+             validOptUrl(data, 'fileUrl') &&
+             validOptStr(data, 'summary', 5000) &&
+             validOptStr(data, 'notes', 5000) &&
+             validOptStr(data, 'diagnosis', 1000) &&
+             validOptStr(data, 'status', 50);
+    }
+
+    function isValidPrescription(data) {
+      return noPlaintextCredentials(data) &&
+             data.keys().size() <= 35 &&
+             validSyncMeta(data) &&
+             hasOnlyAllowedFields([
+               'id', 'prescriptionId', 'uid', 'patientUid', 'userId',
+               'patientId', 'patientName', 'patientAge', 'patientGender',
+               'doctorId', 'doctorName', 'hospitalId', 'hospitalName',
+               'date', 'diagnosis', 'medications', 'medicines', 'instructions',
+               'notes', 'followUpDate', 'status', 'verifiedBy', 'dispensedBy',
+               '_docId', '_orderIndex', '_updatedAt', 'createdAt', 'updatedAt'
+             ]) &&
+             validOptStr(data, 'id', 120) &&
+             validOptStr(data, 'prescriptionId', 120) &&
+             validOptStr(data, 'patientId', 80) &&
+             validOptStr(data, 'patientName', 160) &&
+             validOptNum(data, 'patientAge', 0, 150) &&
+             validOptStr(data, 'patientGender', 40) &&
+             validOptStr(data, 'doctorId', 120) &&
+             validOptStr(data, 'doctorName', 160) &&
+             validOptStr(data, 'hospitalId', 120) &&
+             validOptStr(data, 'hospitalName', 200) &&
+             validOptStr(data, 'date', 40) &&
+             validOptStr(data, 'diagnosis', 1000) &&
+             validOptList(data, 'medications', 50) &&
+             validOptList(data, 'medicines', 50) &&
+             validOptStr(data, 'instructions', 3000) &&
+             validOptStr(data, 'notes', 2000) &&
+             validOptStr(data, 'followUpDate', 40) &&
+             validOptStr(data, 'status', 50) &&
+             validOptStr(data, 'verifiedBy', 160) &&
+             validOptStr(data, 'dispensedBy', 160);
+    }
+
+    function isValidPayment(data) {
+      return noPlaintextCredentials(data) &&
+             data.keys().size() <= 30 &&
+             validSyncMeta(data) &&
+             hasOnlyAllowedFields([
+               'id', 'uid', 'patientUid', 'userId', 'patientId', 'patientName',
+               'invoiceId', 'receiptId', 'transactionId', 'title', 'description',
+               'category', 'type', 'amount', 'currency', 'method', 'paymentMethod',
+               'status', 'date', 'paidAt', 'labId', 'pharmacyId', 'hospitalId',
+               '_docId', '_orderIndex', '_updatedAt', 'createdAt', 'updatedAt'
+             ]) &&
+             validOptStr(data, 'id', 120) &&
+             validOptStr(data, 'patientId', 80) &&
+             validOptStr(data, 'patientName', 160) &&
+             validOptStr(data, 'invoiceId', 120) &&
+             validOptStr(data, 'receiptId', 120) &&
+             validOptStr(data, 'transactionId', 120) &&
+             validOptStr(data, 'title', 200) &&
+             validOptStr(data, 'description', 1000) &&
+             validOptStr(data, 'category', 80) &&
+             validOptStr(data, 'type', 80) &&
+             validOptNum(data, 'amount', 0, 100000000) &&
+             validOptStr(data, 'currency', 16) &&
+             validOptStr(data, 'method', 60) &&
+             validOptStr(data, 'paymentMethod', 60) &&
+             validOptStr(data, 'status', 50) &&
+             validOptStr(data, 'date', 40) &&
+             validOptStr(data, 'paidAt', 50) &&
+             validOptStr(data, 'labId', 120) &&
+             validOptStr(data, 'pharmacyId', 120) &&
+             validOptStr(data, 'hospitalId', 120);
+    }
+
+    function isValidOperationalDoc(data) {
+      return noPlaintextCredentials(data) &&
+             data.keys().size() <= 35 &&
+             validSyncMeta(data) &&
+             hasOnlyAllowedFields([
+               'id', 'title', 'name', 'type', 'patientId', 'patientName', 'patientPhone',
+               'location', 'address', 'hospitalId', 'hospitalName', 'driverName',
+               'driverPhone', 'vehicleNumber', 'severity', 'priority', 'status',
+               'notes', 'date', 'time', 'eta', 'assignedTo',
+               '_docId', '_orderIndex', '_updatedAt', 'uid', 'patientUid', 'userId',
+               'createdAt', 'updatedAt'
+             ]) &&
+             validOptStr(data, 'id', 120) &&
+             validOptStr(data, 'title', 250) &&
+             validOptStr(data, 'name', 200) &&
+             validOptStr(data, 'type', 80) &&
+             validOptStr(data, 'patientId', 80) &&
+             validOptStr(data, 'patientName', 160) &&
+             validOptStr(data, 'patientPhone', 40) &&
+             validOptStr(data, 'location', 300) &&
+             validOptStr(data, 'address', 400) &&
+             validOptStr(data, 'hospitalId', 120) &&
+             validOptStr(data, 'hospitalName', 200) &&
+             validOptStr(data, 'driverName', 160) &&
+             validOptStr(data, 'driverPhone', 40) &&
+             validOptStr(data, 'vehicleNumber', 60) &&
+             validOptStr(data, 'severity', 50) &&
+             validOptStr(data, 'priority', 50) &&
+             validOptStr(data, 'status', 60) &&
+             validOptStr(data, 'notes', 2000) &&
+             validOptStr(data, 'date', 50) &&
+             validOptStr(data, 'time', 50) &&
+             validOptStr(data, 'eta', 60) &&
+             validOptStr(data, 'assignedTo', 160);
+    }
+
+    function isValidHospitalDoc(data) {
+      return noPlaintextCredentials(data) &&
+             data.keys().size() <= 45 &&
+             validSyncMeta(data) &&
+             hasOnlyAllowedFields([
+               'id', 'hospitalId', 'hospitalName', 'patientId', 'patientName',
+               'name', 'fullName', 'email', 'phone', 'age', 'gender', 'bloodGroup',
+               'ward', 'wardType', 'bedNumber', 'roomNumber', 'floor', 'department',
+               'role', 'specialty', 'qualification', 'doctorId', 'doctorName',
+               'admissionDate', 'dischargeDate', 'date', 'diagnosis', 'summary',
+               'notes', 'status', 'type', 'amount', 'totalAmount', 'paidAmount',
+               'paymentStatus', 'billDate', 'receiptNo', 'avatar', 'image', 'items',
+               '_docId', '_orderIndex', '_updatedAt', 'uid', 'patientUid', 'userId',
+               'createdAt', 'updatedAt'
+             ]) &&
+             validOptStr(data, 'id', 120) &&
+             validOptStr(data, 'hospitalId', 120) &&
+             validOptStr(data, 'hospitalName', 200) &&
+             validOptStr(data, 'patientId', 80) &&
+             validOptStr(data, 'patientName', 160) &&
+             validOptStr(data, 'name', 200) &&
+             validOptStr(data, 'fullName', 160) &&
+             (!('email' in data) || data.email == null || data.email == '' || isValidEmail(data.email)) &&
+             validOptStr(data, 'phone', 40) &&
+             validOptNum(data, 'age', 0, 150) &&
+             validOptStr(data, 'gender', 40) &&
+             validOptStr(data, 'bloodGroup', 30) &&
+             validOptStr(data, 'ward', 120) &&
+             validOptStr(data, 'wardType', 120) &&
+             validOptStr(data, 'bedNumber', 60) &&
+             validOptStr(data, 'roomNumber', 60) &&
+             validOptStr(data, 'floor', 40) &&
+             validOptStr(data, 'department', 120) &&
+             validOptStr(data, 'role', 80) &&
+             validOptStr(data, 'specialty', 120) &&
+             validOptStr(data, 'qualification', 250) &&
+             validOptStr(data, 'doctorId', 120) &&
+             validOptStr(data, 'doctorName', 160) &&
+             validOptStr(data, 'admissionDate', 50) &&
+             validOptStr(data, 'dischargeDate', 50) &&
+             validOptStr(data, 'date', 50) &&
+             validOptStr(data, 'diagnosis', 1000) &&
+             validOptStr(data, 'summary', 3000) &&
+             validOptStr(data, 'notes', 3000) &&
+             validOptStr(data, 'status', 60) &&
+             validOptStr(data, 'type', 80) &&
+             validOptNum(data, 'amount', 0, 100000000) &&
+             validOptNum(data, 'totalAmount', 0, 100000000) &&
+             validOptNum(data, 'paidAmount', 0, 100000000) &&
+             validOptStr(data, 'paymentStatus', 50) &&
+             validOptStr(data, 'billDate', 50) &&
+             validOptStr(data, 'receiptNo', 100) &&
+             validOptUrl(data, 'avatar') &&
+             validOptUrl(data, 'image') &&
+             validOptList(data, 'items', 100);
+    }
+
+    function isValidDoctorClinicalDoc(data) {
+      return noPlaintextCredentials(data) &&
+             data.keys().size() <= 40 &&
+             validSyncMeta(data) &&
+             hasOnlyAllowedFields([
+               'id', 'doctorId', 'doctorName', 'patientId', 'patientName',
+               'appointmentId', 'title', 'category', 'diagnosis', 'symptoms',
+               'summary', 'notes', 'doctorNotes', 'instructions', 'medications',
+               'medicines', 'vitals', 'status', 'date', 'followUpDate', 'fileUrl',
+               '_docId', '_orderIndex', '_updatedAt', 'uid', 'patientUid', 'userId',
+               'createdAt', 'updatedAt'
+             ]) &&
+             validOptStr(data, 'id', 120) &&
+             validOptStr(data, 'doctorId', 120) &&
+             validOptStr(data, 'doctorName', 160) &&
+             validOptStr(data, 'patientId', 80) &&
+             validOptStr(data, 'patientName', 160) &&
+             validOptStr(data, 'appointmentId', 120) &&
+             validOptStr(data, 'title', 250) &&
+             validOptStr(data, 'category', 100) &&
+             validOptStr(data, 'diagnosis', 1500) &&
+             validOptStr(data, 'symptoms', 2000) &&
+             validOptStr(data, 'summary', 5000) &&
+             validOptStr(data, 'notes', 5000) &&
+             validOptStr(data, 'doctorNotes', 5000) &&
+             validOptStr(data, 'instructions', 3000) &&
+             validOptList(data, 'medications', 50) &&
+             validOptList(data, 'medicines', 50) &&
+             validOptMap(data, 'vitals', 25) &&
+             validOptStr(data, 'status', 60) &&
+             validOptStr(data, 'date', 50) &&
+             validOptStr(data, 'followUpDate', 50) &&
+             validOptUrl(data, 'fileUrl');
+    }
+
+    function isValidLabDoc(data) {
+      return noPlaintextCredentials(data) &&
+             data.keys().size() <= 48 &&
+             validSyncMeta(data) &&
+             hasOnlyAllowedFields([
+               'id', 'code', 'bookingId', 'sampleId', 'patientId', 'patientName',
+               'patientAge', 'patientGender', 'contact', 'patientPhone', 'labId',
+               'labName', 'laboratory', 'testId', 'testName', 'testCategory',
+               'amount', 'bookingDate', 'appointmentDate', 'testDate', 'uploadDate',
+               'date', 'timeSlot', 'bookingType', 'collectionType', 'collectionDate',
+               'collectionStaff', 'address', 'paymentStatus', 'bookingStatus',
+               'status', 'stage', 'sampleType', 'doctor', 'doctorTechnician',
+               'findingsSummary', 'notes', 'parameters', 'deletedByPatient',
+               'deletedByLab', 'pdfDataUrl', 'reportUrl',
+               '_docId', '_orderIndex', '_updatedAt', 'uid', 'patientUid', 'userId',
+               'createdAt', 'updatedAt'
+             ]) &&
+             validOptStr(data, 'id', 120) &&
+             validOptStr(data, 'code', 100) &&
+             validOptStr(data, 'bookingId', 120) &&
+             validOptStr(data, 'sampleId', 100) &&
+             validOptStr(data, 'patientId', 80) &&
+             validOptStr(data, 'patientName', 160) &&
+             validOptNum(data, 'patientAge', 0, 150) &&
+             validOptStr(data, 'patientGender', 40) &&
+             validOptStr(data, 'contact', 40) &&
+             validOptStr(data, 'patientPhone', 40) &&
+             validOptStr(data, 'labId', 120) &&
+             validOptStr(data, 'labName', 200) &&
+             validOptStr(data, 'laboratory', 200) &&
+             validOptStr(data, 'testId', 120) &&
+             validOptStr(data, 'testName', 200) &&
+             validOptStr(data, 'testCategory', 120) &&
+             validOptNum(data, 'amount', 0, 10000000) &&
+             validOptStr(data, 'bookingDate', 40) &&
+             validOptStr(data, 'appointmentDate', 40) &&
+             validOptStr(data, 'testDate', 40) &&
+             validOptStr(data, 'uploadDate', 40) &&
+             validOptStr(data, 'date', 40) &&
+             validOptStr(data, 'timeSlot', 60) &&
+             validOptStr(data, 'bookingType', 80) &&
+             validOptStr(data, 'collectionType', 80) &&
+             validOptStr(data, 'collectionDate', 60) &&
+             validOptStr(data, 'collectionStaff', 160) &&
+             validOptStr(data, 'address', 400) &&
+             validOptStr(data, 'paymentStatus', 50) &&
+             validOptStr(data, 'bookingStatus', 50) &&
+             validOptStr(data, 'status', 60) &&
+             validOptStr(data, 'stage', 80) &&
+             validOptStr(data, 'sampleType', 100) &&
+             validOptStr(data, 'doctor', 160) &&
+             validOptStr(data, 'doctorTechnician', 160) &&
+             validOptStr(data, 'findingsSummary', 5000) &&
+             validOptStr(data, 'notes', 3000) &&
+             validOptList(data, 'parameters', 100) &&
+             validOptBool(data, 'deletedByPatient') &&
+             validOptBool(data, 'deletedByLab') &&
+             validOptStr(data, 'pdfDataUrl', 200000) &&
+             validOptUrl(data, 'reportUrl');
+    }
+
+    function isValidPharmacyDoc(data) {
+      return noPlaintextCredentials(data) &&
+             data.keys().size() <= 45 &&
+             validSyncMeta(data) &&
+             hasOnlyAllowedFields([
+               'id', 'orderId', 'pharmacyId', 'pharmacyName', 'patientId',
+               'patientName', 'patientPhone', 'contact', 'address', 'deliveryAddress',
+               'deliveryPerson', 'deliveryContact', 'dispatchTime', 'estimatedTime',
+               'trackingNotes', 'medicineId', 'medicineName', 'batchNumber',
+               'expiryDate', 'purchaseQuantity', 'quantity', 'stock', 'amount',
+               'totalAmount', 'billDate', 'receiptNo', 'date', 'paymentStatus',
+               'status', 'stage', 'notes', 'items', 'medicines', 'doctorName',
+               '_docId', '_orderIndex', '_updatedAt', 'uid', 'patientUid', 'userId',
+               'createdAt', 'updatedAt'
+             ]) &&
+             validOptStr(data, 'id', 120) &&
+             validOptStr(data, 'orderId', 120) &&
+             validOptStr(data, 'pharmacyId', 120) &&
+             validOptStr(data, 'pharmacyName', 200) &&
+             validOptStr(data, 'patientId', 80) &&
+             validOptStr(data, 'patientName', 160) &&
+             validOptStr(data, 'patientPhone', 40) &&
+             validOptStr(data, 'contact', 40) &&
+             validOptStr(data, 'address', 400) &&
+             validOptStr(data, 'deliveryAddress', 400) &&
+             validOptStr(data, 'deliveryPerson', 160) &&
+             validOptStr(data, 'deliveryContact', 40) &&
+             validOptStr(data, 'dispatchTime', 60) &&
+             validOptStr(data, 'estimatedTime', 80) &&
+             validOptStr(data, 'trackingNotes', 1000) &&
+             validOptStr(data, 'medicineId', 120) &&
+             validOptStr(data, 'medicineName', 200) &&
+             validOptStr(data, 'batchNumber', 100) &&
+             validOptStr(data, 'expiryDate', 40) &&
+             validOptNum(data, 'purchaseQuantity', 0, 1000000) &&
+             validOptNum(data, 'quantity', 0, 1000000) &&
+             validOptNum(data, 'stock', 0, 10000000) &&
+             validOptNum(data, 'amount', 0, 100000000) &&
+             validOptNum(data, 'totalAmount', 0, 100000000) &&
+             validOptStr(data, 'billDate', 40) &&
+             validOptStr(data, 'receiptNo', 100) &&
+             validOptStr(data, 'date', 40) &&
+             validOptStr(data, 'paymentStatus', 50) &&
+             validOptStr(data, 'status', 60) &&
+             validOptStr(data, 'stage', 80) &&
+             validOptStr(data, 'notes', 2000) &&
+             validOptList(data, 'items', 100) &&
+             validOptList(data, 'medicines', 100) &&
+             validOptStr(data, 'doctorName', 160);
+    }
+
+    // ===============================================================
+    // Collection Rules (Explicit per-collection rules, zero wildcards)
+    // ===============================================================
+
+    // 1. App Configs (Public UI configs readable by ID; full list restricted to staff)
+    match /app_configs/{configId} {
+      allow get: if isPublicConfigKey(configId) || isClinicalStaff();
+      allow list: if isClinicalStaff();
+      allow create, update: if isPlatformAdmin() && isValidAppConfig(request.resource.data, configId);
+      allow delete: if isPlatformAdmin();
+    }
+
+    // 2. Public CMS Collections
+    match /cms_articles/{docId} {
+      allow read: if true;
+      allow create, update: if isPlatformAdmin() && isValidCmsDoc(request.resource.data);
+      allow delete: if isPlatformAdmin();
+    }
+    match /cms_categories/{docId} {
+      allow read: if true;
+      allow create, update: if isPlatformAdmin() && isValidCmsDoc(request.resource.data);
+      allow delete: if isPlatformAdmin();
+    }
+    match /cms_blogs/{docId} {
+      allow read: if true;
+      allow create, update: if isPlatformAdmin() && isValidCmsDoc(request.resource.data);
+      allow delete: if isPlatformAdmin();
+    }
+    match /cms_diseases/{docId} {
+      allow read: if true;
+      allow create, update: if isPlatformAdmin() && isValidCmsDoc(request.resource.data);
+      allow delete: if isPlatformAdmin();
+    }
+    match /cms_treatments/{docId} {
+      allow read: if true;
+      allow create, update: if isPlatformAdmin() && isValidCmsDoc(request.resource.data);
+      allow delete: if isPlatformAdmin();
+    }
+    match /cms_videos/{docId} {
+      allow read: if true;
+      allow create, update: if isPlatformAdmin() && isValidCmsDoc(request.resource.data);
+      allow delete: if isPlatformAdmin();
+    }
+    match /cms_media/{docId} {
+      allow read: if true;
+      allow create, update: if isPlatformAdmin() && isValidCmsDoc(request.resource.data);
+      allow delete: if isPlatformAdmin();
+    }
+
+    // 3. Public Directory & Catalog Collections
+    match /doctors/{docId} {
+      allow read: if true;
+      allow create, update: if (isPlatformAdmin() || isHospitalAdmin() || isDoctor()) &&
+                               isValidDirectoryDoctor(request.resource.data);
+      allow delete: if isPlatformAdmin() || isHospitalAdmin();
+    }
+    match /hospitals/{docId} {
+      allow read: if true;
+      allow create, update: if (isPlatformAdmin() || isHospitalAdmin()) &&
+                               isValidDirectoryFacility(request.resource.data);
+      allow delete: if isPlatformAdmin();
+    }
+    match /labs/{docId} {
+      allow read: if true;
+      allow create, update: if (isPlatformAdmin() || isLabAdmin()) &&
+                               isValidDirectoryFacility(request.resource.data);
+      allow delete: if isPlatformAdmin();
+    }
+    match /pharmacies/{docId} {
+      allow read: if true;
+      allow create, update: if (isPlatformAdmin() || isPharmacyAdmin()) &&
+                               isValidDirectoryFacility(request.resource.data);
+      allow delete: if isPlatformAdmin();
+    }
+    match /lab_tests/{docId} {
+      allow read: if true;
+      allow create, update: if (isPlatformAdmin() || isLabAdmin()) &&
+                               isValidCatalogItem(request.resource.data);
+      allow delete: if isPlatformAdmin() || isLabAdmin();
+    }
+    match /admin_lab_tests/{docId} {
+      allow read: if true;
+      allow create, update: if (isPlatformAdmin() || isLabAdmin()) &&
+                               isValidCatalogItem(request.resource.data);
+      allow delete: if isPlatformAdmin();
+    }
+    match /admin_lab_categories/{docId} {
+      allow read: if true;
+      allow create, update: if isPlatformAdmin() && isValidCatalogItem(request.resource.data);
+      allow delete: if isPlatformAdmin();
+    }
+    match /pharmacy_medicines/{docId} {
+      allow read: if true;
+      allow create, update: if (isPlatformAdmin() || isPharmacyAdmin()) &&
+                               isValidCatalogItem(request.resource.data);
+      allow delete: if isPlatformAdmin() || isPharmacyAdmin();
+    }
+    match /admin_medicines/{docId} {
+      allow read: if true;
+      allow create, update: if (isPlatformAdmin() || isPharmacyAdmin()) &&
+                               isValidCatalogItem(request.resource.data);
+      allow delete: if isPlatformAdmin();
+    }
+    match /admin_medicine_categories/{docId} {
+      allow read: if true;
+      allow create, update: if isPlatformAdmin() && isValidCatalogItem(request.resource.data);
+      allow delete: if isPlatformAdmin();
+    }
+
+    // 4. Auth, Onboarding & RBAC Collections
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isDocOwner() || isPlatformAdmin();
+      allow create: if isAuthenticated() && isValidUserCreate(request.resource.data, userId);
+      allow update: if isAuthenticated() && isValidUserUpdate(request.resource.data, userId);
+      allow delete: if isPlatformAdmin();
+    }
+
+    match /admins/{adminId} {
+      allow read: if isPlatformAdmin() || isOwner(adminId) || isDocOwner();
+      allow create, update: if isSuperAdmin() && isValidAdmin(request.resource.data);
+      allow delete: if isSuperAdmin();
+    }
+
+    match /roles/{roleId} {
+      allow read: if isPlatformAdmin();
+      allow create, update: if isSuperAdmin() && isValidRole(request.resource.data);
+      allow delete: if isSuperAdmin();
+    }
+
+    // 5. Public Contact Inquiries (Public Create Only, Admin Read/Manage)
+    match /inquiries/{inquiryId} {
+      allow read: if isPlatformAdmin();
+      allow create: if isValidInquiryCreate(request.resource.data);
+      allow update: if isPlatformAdmin() && isValidInquiryUpdate(request.resource.data);
+      allow delete: if isPlatformAdmin();
+    }
+
+    // 6. Admin Notifications, Audit Logs & Platform Payments
+    match /admin_notifications/{notifId} {
+      allow read: if isPlatformAdmin();
+      allow create: if isAuthenticated() && isValidNotification(request.resource.data);
+      allow update: if isPlatformAdmin() && isValidNotification(request.resource.data);
+      allow delete: if isPlatformAdmin();
+    }
+
+    match /audit_logs/{logId} {
+      allow read: if isPlatformAdmin();
+      allow create: if isClinicalStaff() && isValidAuditLog(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    match /admin_payments/{paymentId} {
+      allow read: if isPlatformAdmin() || isUidOwner(resource.data);
+      allow create, update: if isPlatformAdmin() && isValidPayment(request.resource.data);
+      allow delete: if isPlatformAdmin();
+    }
+
+    // 7. Emergency & Ambulance Operations
+    match /emergencies/{emgId} {
+      allow read: if isPlatformAdmin() || isHospitalAdmin() || isDoctor();
+      allow create, update: if (isPlatformAdmin() || isHospitalAdmin()) &&
+                               isValidOperationalDoc(request.resource.data);
+      allow delete: if isPlatformAdmin();
+    }
+    match /ambulances/{ambId} {
+      allow read: if isPlatformAdmin() || isHospitalAdmin() || isDoctor();
+      allow create, update: if (isPlatformAdmin() || isHospitalAdmin()) &&
+                               isValidOperationalDoc(request.resource.data);
+      allow delete: if isPlatformAdmin();
+    }
+
+    // 8. Patient & Shared Appointments / Clinical Collections
+    match /patients/{patientId} {
+      allow read: if isClinicalStaff() || isOwner(patientId) || isUidOwner(resource.data);
+      allow create: if isAuthenticated() &&
+                       isValidPatient(request.resource.data) &&
+                       (isClinicalStaff() || isOwner(patientId) || isUidOwner(request.resource.data));
+      allow update: if isAuthenticated() &&
+                       isValidPatient(request.resource.data) &&
+                       (isClinicalStaff() ||
+                        ((isOwner(patientId) || isUidOwner(resource.data)) &&
+                         uidNotModified() &&
+                         areImmutableFieldsUnchanged(['uid', 'patientUid', 'patientId', 'createdAt'])));
+      allow delete: if isPlatformAdmin();
+    }
+
+    match /appointments/{aptId} {
+      allow read: if isPlatformAdmin() || isDoctor() || isHospitalAdmin() || isUidOwner(resource.data);
+      allow create: if isAuthenticated() &&
+                       isValidAppointment(request.resource.data) &&
+                       (isPlatformAdmin() || isDoctor() || isHospitalAdmin() || isUidOwner(request.resource.data));
+      allow update: if isAuthenticated() &&
+                       isValidAppointment(request.resource.data) &&
+                       (isPlatformAdmin() || isDoctor() || isHospitalAdmin() ||
+                        (isUidOwner(resource.data) &&
+                         isUidOwner(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['uid', 'patientUid', 'patientId', 'doctorId', 'fee', 'paymentStatus'])));
+      allow delete: if isPlatformAdmin() || isHospitalAdmin();
+    }
+
+    match /admin_appointments/{aptId} {
+      allow read: if isPlatformAdmin() || isDoctor() || isHospitalAdmin() || isUidOwner(resource.data);
+      allow create: if isAuthenticated() &&
+                       isValidAppointment(request.resource.data) &&
+                       (isPlatformAdmin() || isDoctor() || isHospitalAdmin() || isUidOwner(request.resource.data));
+      allow update: if isAuthenticated() &&
+                       isValidAppointment(request.resource.data) &&
+                       (isPlatformAdmin() || isDoctor() || isHospitalAdmin() ||
+                        (isUidOwner(resource.data) &&
+                         isUidOwner(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['uid', 'patientUid', 'patientId', 'doctorId', 'fee', 'paymentStatus'])));
+      allow delete: if isPlatformAdmin();
+    }
+
+    match /patient_records/{recordId} {
+      allow read: if isPlatformAdmin() || isDoctor() || isHospitalAdmin() || isUidOwner(resource.data);
+      allow create: if isAuthenticated() &&
+                       isValidMedicalRecord(request.resource.data) &&
+                       (isPlatformAdmin() || isDoctor() || isHospitalAdmin() || isUidOwner(request.resource.data));
+      allow update: if isAuthenticated() &&
+                       isValidMedicalRecord(request.resource.data) &&
+                       (isPlatformAdmin() || isDoctor() || isHospitalAdmin() ||
+                        (isUidOwner(resource.data) &&
+                         isUidOwner(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['uid', 'patientUid', 'userId'])));
+      allow delete: if isPlatformAdmin() || isUidOwner(resource.data);
+    }
+
+    match /patient_prescriptions/{rxId} {
+      allow read: if isPlatformAdmin() || isDoctor() || isPharmacyAdmin() || isUidOwner(resource.data);
+      allow create, update: if (isPlatformAdmin() || isDoctor()) &&
+                               isValidPrescription(request.resource.data);
+      allow delete: if isPlatformAdmin();
+    }
+
+    match /patient_payments/{payId} {
+      allow read: if isPlatformAdmin() || isUidOwner(resource.data);
+      allow create: if (isPlatformAdmin() || isHospitalAdmin() || isLabAdmin() || isPharmacyAdmin()) &&
+                       isValidPayment(request.resource.data);
+      allow update: if isAuthenticated() &&
+                       isValidPayment(request.resource.data) &&
+                       (isPlatformAdmin() ||
+                        (isUidOwner(resource.data) &&
+                         isUidOwner(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['uid', 'patientUid', 'userId', 'amount', 'id'])));
+      allow delete: if isPlatformAdmin();
+    }
+
+    match /patient_notifications/{notifId} {
+      allow read: if isPlatformAdmin() || isUidOwner(resource.data);
+      allow create: if isClinicalStaff() && isValidNotification(request.resource.data);
+      allow update: if isAuthenticated() &&
+                       isValidNotification(request.resource.data) &&
+                       (isPlatformAdmin() ||
+                        (isUidOwner(resource.data) &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read', '_updatedAt'])));
+      allow delete: if isPlatformAdmin() || isUidOwner(resource.data);
+    }
+
+    // 9. Hospital Portal & Admin Hospital Collections
+    match /hospital_patients/{docId} {
+      allow read: if isPlatformAdmin() || isHospitalAdmin() || isDoctor() || isUidOwner(resource.data);
+      allow create, update: if (isPlatformAdmin() || isHospitalAdmin()) && isValidHospitalDoc(request.resource.data);
+      allow delete: if isPlatformAdmin() || isHospitalAdmin();
+    }
+    match /hospital_admissions/{docId} {
+      allow read: if isPlatformAdmin() || isHospitalAdmin() || isDoctor() || isUidOwner(resource.data);
+      allow create, update: if (isPlatformAdmin() || isHospitalAdmin()) && isValidHospitalDoc(request.resource.data);
+      allow delete: if isPlatformAdmin() || isHospitalAdmin();
+    }
+    match /admin_hospital_admissions/{docId} {
+      allow read: if isPlatformAdmin() || isHospitalAdmin() || isDoctor() || isUidOwner(resource.data);
+      allow create, update: if (isPlatformAdmin() || isHospitalAdmin()) && isValidHospitalDoc(request.resource.data);
+      allow delete: if isPlatformAdmin();
+    }
+    match /hospital_discharges/{docId} {
+      allow read: if isPlatformAdmin() || isHospitalAdmin() || isDoctor() || isUidOwner(resource.data);
+      allow create, update: if (isPlatformAdmin() || isHospitalAdmin()) && isValidHospitalDoc(request.resource.data);
+      allow delete: if isPlatformAdmin() || isHospitalAdmin();
+    }
+    match /hospital_beds/{docId} {
+      allow read: if isPlatformAdmin() || isHospitalAdmin() || isDoctor();
+      allow create, update: if (isPlatformAdmin() || isHospitalAdmin()) && isValidHospitalDoc(request.resource.data);
+      allow delete: if isPlatformAdmin() || isHospitalAdmin();
+    }
+    match /hospital_doctors/{docId} {
+      allow read: if isPlatformAdmin() || isHospitalAdmin() || isDoctor();
+      allow create, update: if (isPlatformAdmin() || isHospitalAdmin()) && isValidDirectoryDoctor(request.resource.data);
+      allow delete: if isPlatformAdmin() || isHospitalAdmin();
+    }
+    match /hospital_staff/{docId} {
+      allow read: if isPlatformAdmin() || isHospitalAdmin();
+      allow create, update: if (isPlatformAdmin() || isHospitalAdmin()) && isValidHospitalDoc(request.resource.data);
+      allow delete: if isPlatformAdmin() || isHospitalAdmin();
+    }
+    match /admin_hospital_staff/{docId} {
+      allow read: if isPlatformAdmin() || isHospitalAdmin();
+      allow create, update: if (isPlatformAdmin() || isHospitalAdmin()) && isValidHospitalDoc(request.resource.data);
+      allow delete: if isPlatformAdmin();
+    }
+    match /hospital_appointments/{aptId} {
+      allow read: if isPlatformAdmin() || isHospitalAdmin() || isDoctor() || isUidOwner(resource.data);
+      allow create: if isAuthenticated() &&
+                       isValidAppointment(request.resource.data) &&
+                       (isPlatformAdmin() || isHospitalAdmin() || isDoctor() || isUidOwner(request.resource.data));
+      allow update: if isAuthenticated() &&
+                       isValidAppointment(request.resource.data) &&
+                       (isPlatformAdmin() || isHospitalAdmin() || isDoctor() ||
+                        (isUidOwner(resource.data) &&
+                         isUidOwner(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['uid', 'patientUid', 'patientId', 'doctorId', 'fee', 'paymentStatus'])));
+      allow delete: if isPlatformAdmin() || isHospitalAdmin();
+    }
+    match /hospital_records/{docId} {
+      allow read: if isPlatformAdmin() || isHospitalAdmin() || isDoctor() || isUidOwner(resource.data);
+      allow create, update: if (isPlatformAdmin() || isHospitalAdmin() || isDoctor()) && isValidHospitalDoc(request.resource.data);
+      allow delete: if isPlatformAdmin() || isHospitalAdmin();
+    }
+    match /hospital_bills/{docId} {
+      allow read: if isPlatformAdmin() || isHospitalAdmin() || isUidOwner(resource.data);
+      allow create, update: if (isPlatformAdmin() || isHospitalAdmin()) && isValidHospitalDoc(request.resource.data);
+      allow delete: if isPlatformAdmin() || isHospitalAdmin();
+    }
+    match /hospital_notifications/{docId} {
+      allow read: if isPlatformAdmin() || isHospitalAdmin();
+      allow create, update: if (isPlatformAdmin() || isHospitalAdmin()) && isValidNotification(request.resource.data);
+      allow delete: if isPlatformAdmin() || isHospitalAdmin();
+    }
+
+    // 10. Doctor Portal Collections
+    match /doctor_appointments/{aptId} {
+      allow read: if isPlatformAdmin() || isDoctor() || isHospitalAdmin() || isUidOwner(resource.data);
+      allow create: if isAuthenticated() &&
+                       isValidAppointment(request.resource.data) &&
+                       (isPlatformAdmin() || isDoctor() || isHospitalAdmin() || isUidOwner(request.resource.data));
+      allow update: if isAuthenticated() &&
+                       isValidAppointment(request.resource.data) &&
+                       (isPlatformAdmin() || isDoctor() || isHospitalAdmin() ||
+                        (isUidOwner(resource.data) &&
+                         isUidOwner(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['uid', 'patientUid', 'patientId', 'doctorId', 'fee', 'paymentStatus'])));
+      allow delete: if isPlatformAdmin() || isDoctor();
+    }
+    match /doctor_patients/{docId} {
+      allow read: if isPlatformAdmin() || isDoctor() || isUidOwner(resource.data);
+      allow create, update: if (isPlatformAdmin() || isDoctor()) && isValidPatient(request.resource.data);
+      allow delete: if isPlatformAdmin() || isDoctor();
+    }
+    match /doctor_prescriptions/{docId} {
+      allow read: if isPlatformAdmin() || isDoctor() || isPharmacyAdmin() || isUidOwner(resource.data);
+      allow create, update: if (isPlatformAdmin() || isDoctor()) && isValidPrescription(request.resource.data);
+      allow delete: if isPlatformAdmin() || isDoctor();
+    }
+    match /doctor_consultations/{docId} {
+      allow read: if isPlatformAdmin() || isDoctor() || isUidOwner(resource.data);
+      allow create, update: if (isPlatformAdmin() || isDoctor()) && isValidDoctorClinicalDoc(request.resource.data);
+      allow delete: if isPlatformAdmin() || isDoctor();
+    }
+    match /doctor_reports/{docId} {
+      allow read: if isPlatformAdmin() || isDoctor() || isUidOwner(resource.data);
+      allow create, update: if (isPlatformAdmin() || isDoctor()) && isValidDoctorClinicalDoc(request.resource.data);
+      allow delete: if isPlatformAdmin() || isDoctor();
+    }
+
+    // 11. Diagnostic Lab Portal & Admin Lab Collections
+    match /lab_bookings/{bookingId} {
+      allow read: if isPlatformAdmin() || isLabAdmin() || isDoctor() || isUidOwner(resource.data);
+      allow create: if isAuthenticated() &&
+                       isValidLabDoc(request.resource.data) &&
+                       (isPlatformAdmin() || isLabAdmin() || isUidOwner(request.resource.data));
+      allow update: if isAuthenticated() &&
+                       isValidLabDoc(request.resource.data) &&
+                       (isPlatformAdmin() || isLabAdmin() ||
+                        (isUidOwner(resource.data) &&
+                         isUidOwner(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['uid', 'patientUid', 'amount', 'paymentStatus'])));
+      allow delete: if isPlatformAdmin() || isLabAdmin();
+    }
+    match /admin_lab_bookings/{bookingId} {
+      allow read: if isPlatformAdmin() || isLabAdmin() || isDoctor() || isUidOwner(resource.data);
+      allow create: if isAuthenticated() &&
+                       isValidLabDoc(request.resource.data) &&
+                       (isPlatformAdmin() || isLabAdmin() || isUidOwner(request.resource.data));
+      allow update: if isAuthenticated() &&
+                       isValidLabDoc(request.resource.data) &&
+                       (isPlatformAdmin() || isLabAdmin() ||
+                        (isUidOwner(resource.data) &&
+                         isUidOwner(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['uid', 'patientUid', 'amount', 'paymentStatus'])));
+      allow delete: if isPlatformAdmin();
+    }
+    match /lab_samples/{sampleId} {
+      allow read: if isPlatformAdmin() || isLabAdmin() || isUidOwner(resource.data);
+      allow create, update: if (isPlatformAdmin() || isLabAdmin()) && isValidLabDoc(request.resource.data);
+      allow delete: if isPlatformAdmin() || isLabAdmin();
+    }
+    match /lab_processing/{procId} {
+      allow read: if isPlatformAdmin() || isLabAdmin() || isUidOwner(resource.data);
+      allow create, update: if (isPlatformAdmin() || isLabAdmin()) && isValidLabDoc(request.resource.data);
+      allow delete: if isPlatformAdmin() || isLabAdmin();
+    }
+    match /lab_reports/{reportId} {
+      allow read: if isPlatformAdmin() || isLabAdmin() || isDoctor() || isUidOwner(resource.data);
+      allow create: if (isPlatformAdmin() || isLabAdmin()) && isValidLabDoc(request.resource.data);
+      allow update: if isAuthenticated() &&
+                       isValidLabDoc(request.resource.data) &&
+                       (isPlatformAdmin() || isLabAdmin() ||
+                        (isUidOwner(resource.data) &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deletedByPatient', '_updatedAt'])));
+      allow delete: if isPlatformAdmin() || isLabAdmin();
+    }
+    match /lab_payments/{payId} {
+      allow read: if isPlatformAdmin() || isLabAdmin() || isUidOwner(resource.data);
+      allow create, update: if (isPlatformAdmin() || isLabAdmin()) && isValidPayment(request.resource.data);
+      allow delete: if isPlatformAdmin() || isLabAdmin();
+    }
+
+    // 12. Pharmacy Portal & Admin Pharmacy Collections
+    match /pharmacy_inventory/{docId} {
+      allow read: if isPlatformAdmin() || isPharmacyAdmin();
+      allow create, update: if (isPlatformAdmin() || isPharmacyAdmin()) && isValidPharmacyDoc(request.resource.data);
+      allow delete: if isPlatformAdmin() || isPharmacyAdmin();
+    }
+    match /pharmacy_expiry/{docId} {
+      allow read: if isPlatformAdmin() || isPharmacyAdmin();
+      allow create, update: if (isPlatformAdmin() || isPharmacyAdmin()) && isValidPharmacyDoc(request.resource.data);
+      allow delete: if isPlatformAdmin() || isPharmacyAdmin();
+    }
+    match /pharmacy_orders/{orderId} {
+      allow read: if isPlatformAdmin() || isPharmacyAdmin() || isUidOwner(resource.data);
+      allow create: if isAuthenticated() &&
+                       isValidPharmacyDoc(request.resource.data) &&
+                       (isPlatformAdmin() || isPharmacyAdmin() || isUidOwner(request.resource.data));
+      allow update: if isAuthenticated() &&
+                       isValidPharmacyDoc(request.resource.data) &&
+                       (isPlatformAdmin() || isPharmacyAdmin() ||
+                        (isUidOwner(resource.data) &&
+                         isUidOwner(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['uid', 'patientUid', 'totalAmount', 'amount', 'paymentStatus'])));
+      allow delete: if isPlatformAdmin() || isPharmacyAdmin();
+    }
+    match /admin_pharmacy_orders/{orderId} {
+      allow read: if isPlatformAdmin() || isPharmacyAdmin() || isUidOwner(resource.data);
+      allow create: if isAuthenticated() &&
+                       isValidPharmacyDoc(request.resource.data) &&
+                       (isPlatformAdmin() || isPharmacyAdmin() || isUidOwner(request.resource.data));
+      allow update: if isAuthenticated() &&
+                       isValidPharmacyDoc(request.resource.data) &&
+                       (isPlatformAdmin() || isPharmacyAdmin() ||
+                        (isUidOwner(resource.data) &&
+                         isUidOwner(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['uid', 'patientUid', 'totalAmount', 'amount', 'paymentStatus'])));
+      allow delete: if isPlatformAdmin();
+    }
+    match /pharmacy_prescriptions/{docId} {
+      allow read: if isPlatformAdmin() || isPharmacyAdmin() || isDoctor() || isUidOwner(resource.data);
+      allow create, update: if (isPlatformAdmin() || isPharmacyAdmin() || isDoctor()) &&
+                               isValidPharmacyDoc(request.resource.data);
+      allow delete: if isPlatformAdmin() || isPharmacyAdmin();
+    }
+    match /pharmacy_bills/{docId} {
+      allow read: if isPlatformAdmin() || isPharmacyAdmin() || isUidOwner(resource.data);
+      allow create, update: if (isPlatformAdmin() || isPharmacyAdmin()) && isValidPharmacyDoc(request.resource.data);
+      allow delete: if isPlatformAdmin() || isPharmacyAdmin();
+    }
+    match /pharmacy_deliveries/{docId} {
+      allow read: if isPlatformAdmin() || isPharmacyAdmin() || isUidOwner(resource.data);
+      allow create, update: if (isPlatformAdmin() || isPharmacyAdmin()) && isValidPharmacyDoc(request.resource.data);
+      allow delete: if isPlatformAdmin() || isPharmacyAdmin();
+    }
+
+    // ===============================================================
+    // Default Deny Fallback
+    // ===============================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

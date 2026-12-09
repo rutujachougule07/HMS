@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useId } from 'react';
 import navbarEmblem from '../assets/images/inocare-navbar-emblem.png';
 import exactFooterLogo from '../assets/images/inocare-footer-exact-logo.png';
 
@@ -11,7 +11,10 @@ export default function Logo({
   className = '',
 }) {
   const [imgError, setImgError] = useState(false);
+  const pulseGradientId = useId();
   const isFooter = variant === 'footer';
+  const isNavbar = variant === 'navbar';
+  const showEffectiveTagline = showTagline || isNavbar;
   const isDark = variant === 'white' || variant === 'sidebar' || variant === 'dark';
   const isOrange = variant === 'orange' || variant === 'pharma';
   const isPurple = variant === 'purple' || variant === 'lab';
@@ -28,24 +31,6 @@ export default function Logo({
   };
 
   const imgHeight = typeof size === 'number' ? size : (heightMap[size] || 48);
-
-  if (variant === 'navbar') {
-    return (
-      <img
-        src="/inocare-official-banner.png"
-        alt="INOCARE 360 – A Complete Healthcare Ecosystem"
-        style={{
-          height: `${imgHeight}px`,
-          width: 'auto',
-          maxWidth: '220px',
-          objectFit: 'contain',
-          display: 'block',
-          ...style,
-        }}
-        className={className}
-      />
-    );
-  }
 
   // If icon-only requested (e.g. collapsed sidebar, favicons, compact badges)
   if (iconOnly) {
@@ -227,7 +212,7 @@ export default function Logo({
             }}
           >
             <defs>
-              <linearGradient id="inocareNavPulseLine" x1="0%" y1="0%" x2="100%" y2="0%">
+              <linearGradient id={pulseGradientId} x1="0%" y1="0%" x2="100%" y2="0%">
                 <stop offset="0%" stopColor="#e11d2e" stopOpacity="0" />
                 <stop offset="18%" stopColor="#e11d2e" stopOpacity="0.9" />
                 <stop offset="50%" stopColor="#e11d2e" stopOpacity="1" />
@@ -238,7 +223,7 @@ export default function Logo({
             <path
               d="M0 5.5 L88 5.5 L93 5.5 L97 2.5 L101 8.5 L105 1 L109 9 L113 3.5 L117 5.5 L210 5.5"
               fill="none"
-              stroke="url(#inocareNavPulseLine)"
+              stroke={`url(#${pulseGradientId})`}
               strokeWidth="1.6"
               strokeLinecap="round"
               strokeLinejoin="round"
@@ -246,7 +231,7 @@ export default function Logo({
           </svg>
 
           {/* Crisp Vector Tagline */}
-          {showTagline && (
+          {showEffectiveTagline && (
             <div style={{ display: 'flex', alignItems: 'center', gap: '5px', whiteSpace: 'nowrap' }}>
               <span style={{ flex: 1, height: '1.5px', background: 'linear-gradient(90deg, transparent, #2ea843)', minWidth: '8px' }} />
               <span
