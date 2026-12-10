@@ -1,4 +1,13 @@
-import React, { createContext, useContext, useState, useEffect, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
+import { useAuth } from '../../context/AuthContext';
+import {
+  isDemoHospitalAccount,
+  loadScopedSlice,
+  matchesHospital,
+  mergeScopedSliceIntoStorage,
+  sanitizeScopeKey,
+  writeStorageJsonIfChanged,
+} from '../../utils/accountScope';
 import {
   normalizeDoctorRecord,
   upsertDoctorInStorage,
@@ -30,20 +39,35 @@ import {
 
 const HospitalContext = createContext(null);
 
+const DEFAULT_HOSPITAL_SETTINGS = {
+  language: 'English',
+  autoBedReleaseOnDischarge: true,
+  requireDoctorSignoffForDischarge: true,
+  smsAlertsEnabled: true,
+  emailAlertsEnabled: true,
+  defaultCurrency: 'INR (₹)',
+  autoGenerateInvoiceOnAdmission: true,
+  bedAlertThreshold: 85,
+};
+
 const getSavedHospitalAdmin = () => {
   try {
     let saved = sessionStorage.getItem('inocare_hospital_admin_user');
     if (!saved) {
       const currentUser = JSON.parse(sessionStorage.getItem('inocare_user') || 'null');
-      const pathname = window.location.pathname;
-      const isHospitalDashboard = pathname === '/hospital' || pathname.startsWith('/hospital/');
       const isHospitalRole = currentUser?.role === 'hospital' || currentUser?.role === 'hospital_admin';
-      const legacyUser = localStorage.getItem('inocare_hospital_admin_user');
-      if (isHospitalDashboard && isHospitalRole && legacyUser) {
-        saved = legacyUser;
-        sessionStorage.setItem('inocare_hospital_admin_user', legacyUser);
-        const legacyToken = localStorage.getItem('inocare_hospital_admin_token');
-        if (legacyToken) sessionStorage.setItem('inocare_hospital_admin_token', legacyToken);
+      if (isHospitalRole) {
+        saved = JSON.stringify(currentUser);
+      } else {
+        const pathname = window.location.pathname;
+        const isHospitalDashboard = pathname === '/hospital' || pathname.startsWith('/hospital/');
+        const legacyUser = localStorage.getItem('inocare_hospital_admin_user');
+        if (isHospitalDashboard && isHospitalRole && legacyUser) {
+          saved = legacyUser;
+          sessionStorage.setItem('inocare_hospital_admin_user', legacyUser);
+          const legacyToken = localStorage.getItem('inocare_hospital_admin_token');
+          if (legacyToken) sessionStorage.setItem('inocare_hospital_admin_token', legacyToken);
+        }
       }
     }
     return saved ? JSON.parse(saved) : null;
@@ -52,7 +76,191 @@ const getSavedHospitalAdmin = () => {
   }
 };
 
+const buildProfileFromHospitalUser = (adminOrUser) => {
+  if (!adminOrUser) return DEFAULT_HOSPITAL_PROFILE;
+
+  const cleanEmail = (adminOrUser.email || '').trim().toLowerCase();
+  const hospId = adminOrUser.hospitalId || adminOrUser.id || '';
+  let matchedHosp = null;
+  let matchedUser = null;
+  try {
+    const hospPool = JSON.parse(localStorage.getItem('inocare_admin_hospitals') || '[]');
+    matchedHosp = (Array.isArray(hospPool) ? hospPool : []).find(
+      (h) =>
+        (cleanEmail && h.email?.toLowerCase() === cleanEmail) ||
+        (hospId && (h.id === hospId || h.code === adminOrUser.code))
+    );
+    const regUsers = JSON.parse(localStorage.getItem('inocare_registered_users') || '[]');
+    matchedUser = (Array.isArray(regUsers) ? regUsers : []).find(
+      (u) =>
+        (cleanEmail && u.email?.toLowerCase() === cleanEmail) &&
+        (u.role === 'hospital_admin' || u.role === 'hospital')
+    );
+  } catch {}
+
+  const resolvedId = matchedHosp?.id || matchedUser?.hospitalId || adminOrUser.hospitalId || adminOrUser.id || 'hosp-001';
+  const scopeKey = sanitizeScopeKey(resolvedId || cleanEmail);
+
+  let savedProfile = null;
+  try {
+    const raw = localStorage.getItem(`inocare_hosp_profile_${scopeKey}`);
+    if (raw) savedProfile = JSON.parse(raw);
+  } catch {}
+
+  if (savedProfile && typeof savedProfile === 'object') {
+    return {
+      ...DEFAULT_HOSPITAL_PROFILE,
+      ...savedProfile,
+      departments:
+        Array.isArray(savedProfile.departments) && savedProfile.departments.length > 0
+          ? savedProfile.departments
+          : DEFAULT_HOSPITAL_PROFILE.departments,
+    };
+  }
+
+  if (isDemoHospitalAccount({ id: resolvedId, email: cleanEmail, code: adminOrUser.code || matchedHosp?.code })) {
+    return {
+      ...DEFAULT_HOSPITAL_PROFILE,
+      id: matchedHosp?.id || 'hosp-001',
+      email: matchedHosp?.email || cleanEmail || DEFAULT_HOSPITAL_PROFILE.email,
+    };
+  }
+
+  const hospName = matchedHosp?.name || matchedUser?.hospitalName || adminOrUser.hospitalName || adminOrUser.fullName || 'Hospital Facility';
+  return {
+    ...DEFAULT_HOSPITAL_PROFILE,
+    id: resolvedId,
+    code: matchedHosp?.code || matchedUser?.code || adminOrUser.code || '',
+    name: hospName,
+    ownerName: matchedHosp?.ownerName || matchedHosp?.adminName || matchedUser?.fullName || adminOrUser.fullName || 'Hospital Administrator',
+    adminName: matchedHosp?.adminName || matchedHosp?.ownerName || matchedUser?.fullName || adminOrUser.fullName || 'Hospital Administrator',
+    registrationNumber: matchedHosp?.registrationNumber || matchedUser?.registrationNumber || adminOrUser.registrationNumber || 'REG-PENDING',
+    hospitalType: matchedHosp?.type || matchedUser?.hospitalType || adminOrUser.hospitalType || 'Multi-Specialty Hospital',
+    contactNumber: matchedHosp?.phone || matchedUser?.phone || adminOrUser.phone || '',
+    emergencyHelpline: matchedHosp?.phone || matchedUser?.phone || adminOrUser.phone || '',
+    email: matchedHosp?.email || matchedUser?.email || adminOrUser.email || '',
+    website: `https://${hospName.toLowerCase().replace(/[^a-z0-9]/g, '') || 'hospital'}.inocare360.com`,
+    address: matchedHosp?.address
+      ? `${matchedHosp.address}, ${matchedHosp.city || ''}`
+      : matchedUser?.address || matchedHosp?.city || adminOrUser.city || '',
+    city: matchedHosp?.city || matchedUser?.city || adminOrUser.city || '',
+    state: matchedHosp?.state || matchedUser?.state || '',
+    establishedYear: matchedHosp?.establishedYear || new Date().getFullYear(),
+    accreditation: matchedHosp?.accreditation || 'NABH Accredited',
+    totalBeds: Number(matchedHosp?.totalBeds) || Number(matchedUser?.totalBeds) || 150,
+    availableBeds: Number(matchedHosp?.availableBeds) || Number(matchedUser?.availableBeds) || 150,
+    icuBeds: Math.round((Number(matchedHosp?.totalBeds) || 150) * 0.2),
+    emergencyBeds: Math.round((Number(matchedHosp?.totalBeds) || 150) * 0.1),
+  };
+};
+
+const getHospitalStamp = (profile) => {
+  if (!profile) return {};
+  return {
+    hospitalId: profile.id || '',
+    hospitalCode: profile.code || '',
+    hospitalName: profile.name || '',
+    hospitalEmail: profile.email || '',
+  };
+};
+
+const loadAllHospitalSlices = (profile, scopeKey, isAuthenticated) => {
+  if (!isAuthenticated || !profile) {
+    return {
+      scope: scopeKey,
+      patients: [],
+      beds: [],
+      admissions: [],
+      discharges: [],
+      staff: [],
+      medicalRecords: [],
+      bills: [],
+      notifications: [],
+    };
+  }
+  const isDemo = isDemoHospitalAccount(profile);
+  const stamp = getHospitalStamp(profile);
+
+  return {
+    scope: scopeKey,
+    patients: loadScopedSlice({
+      storageKey: 'inocare_hosp_patients',
+      owner: profile,
+      matchesFn: matchesHospital,
+      isDemo,
+      demoFallback: INITIAL_HOSPITAL_PATIENTS,
+      stampFields: stamp,
+      seedId: `hosp_pat_${scopeKey}`,
+    }),
+    beds: loadScopedSlice({
+      storageKey: 'inocare_hosp_beds',
+      owner: profile,
+      matchesFn: matchesHospital,
+      isDemo,
+      demoFallback: INITIAL_HOSPITAL_BEDS,
+      stampFields: stamp,
+      seedId: `hosp_bed_${scopeKey}`,
+    }),
+    admissions: loadScopedSlice({
+      storageKey: 'inocare_hosp_admissions',
+      owner: profile,
+      matchesFn: matchesHospital,
+      isDemo,
+      demoFallback: INITIAL_HOSPITAL_ADMISSIONS,
+      stampFields: stamp,
+      seedId: `hosp_adm_${scopeKey}`,
+    }),
+    discharges: loadScopedSlice({
+      storageKey: 'inocare_hosp_discharges',
+      owner: profile,
+      matchesFn: matchesHospital,
+      isDemo,
+      demoFallback: INITIAL_HOSPITAL_DISCHARGES,
+      stampFields: stamp,
+      seedId: `hosp_dis_${scopeKey}`,
+    }),
+    staff: loadScopedSlice({
+      storageKey: 'inocare_hosp_staff',
+      owner: profile,
+      matchesFn: matchesHospital,
+      isDemo,
+      demoFallback: INITIAL_HOSPITAL_STAFF,
+      stampFields: stamp,
+      seedId: `hosp_stf_${scopeKey}`,
+    }),
+    medicalRecords: loadScopedSlice({
+      storageKey: 'inocare_hosp_records',
+      owner: profile,
+      matchesFn: matchesHospital,
+      isDemo,
+      demoFallback: INITIAL_HOSPITAL_RECORDS,
+      stampFields: stamp,
+      seedId: `hosp_rec_${scopeKey}`,
+    }),
+    bills: loadScopedSlice({
+      storageKey: 'inocare_hosp_bills',
+      owner: profile,
+      matchesFn: matchesHospital,
+      isDemo,
+      demoFallback: INITIAL_HOSPITAL_BILLS,
+      stampFields: stamp,
+      seedId: `hosp_bill_${scopeKey}`,
+    }),
+    notifications: loadScopedSlice({
+      storageKey: 'inocare_hosp_notifs',
+      owner: profile,
+      matchesFn: matchesHospital,
+      isDemo,
+      demoFallback: INITIAL_HOSPITAL_NOTIFICATIONS,
+      stampFields: stamp,
+      seedId: `hosp_notif_${scopeKey}`,
+    }),
+  };
+};
+
 export const HospitalProvider = ({ children }) => {
+  const { user } = useAuth();
+
   // -------------------------------------------------------------
   // 1. HOSPITAL ADMIN AUTHENTICATION
   // -------------------------------------------------------------
@@ -61,6 +269,74 @@ export const HospitalProvider = ({ children }) => {
   const [isHospitalAuthenticated, setIsHospitalAuthenticated] = useState(() => {
     return !!getSavedHospitalAdmin();
   });
+
+  // -------------------------------------------------------------
+  // 2. HOSPITAL PROFILE (Strictly per hospital account)
+  // -------------------------------------------------------------
+  const [hospitalProfile, setHospitalProfile] = useState(() =>
+    buildProfileFromHospitalUser(getSavedHospitalAdmin())
+  );
+
+  // Sync hospitalAdmin & hospitalProfile whenever global Auth user changes (e.g. switch hospital accounts)
+  useEffect(() => {
+    if (user && (user.role === 'hospital' || user.role === 'hospital_admin')) {
+      setHospitalAdmin(user);
+      setIsHospitalAuthenticated(true);
+      setHospitalProfile(buildProfileFromHospitalUser(user));
+    } else if (!user) {
+      const saved = getSavedHospitalAdmin();
+      if (!saved) {
+        setHospitalAdmin(null);
+        setIsHospitalAuthenticated(false);
+      }
+    }
+  }, [user]);
+
+  const hospitalScopeKey = useMemo(() => {
+    if (!isHospitalAuthenticated || !hospitalProfile) return 'guest';
+    return sanitizeScopeKey(
+      hospitalProfile.id || hospitalProfile.email || hospitalAdmin?.email || 'default'
+    );
+  }, [isHospitalAuthenticated, hospitalProfile, hospitalAdmin]);
+
+  const hospitalStamp = useMemo(() => getHospitalStamp(hospitalProfile), [hospitalProfile]);
+  const isDemoHosp = useMemo(() => isDemoHospitalAccount(hospitalProfile), [hospitalProfile]);
+
+  const [hospState, setHospState] = useState(() =>
+    loadAllHospitalSlices(hospitalProfile, hospitalScopeKey, isHospitalAuthenticated)
+  );
+
+  useEffect(() => {
+    setHospState(loadAllHospitalSlices(hospitalProfile, hospitalScopeKey, isHospitalAuthenticated));
+  }, [hospitalProfile, hospitalScopeKey, isHospitalAuthenticated]);
+
+  const {
+    patients,
+    beds,
+    admissions,
+    discharges,
+    staff,
+    medicalRecords,
+    bills,
+    notifications,
+  } = hospState;
+
+  const updateHospSlice = useCallback((sliceKey, updater) => {
+    setHospState((prev) => {
+      const curr = prev[sliceKey] || [];
+      const next = typeof updater === 'function' ? updater(curr) : updater;
+      return { ...prev, [sliceKey]: next };
+    });
+  }, []);
+
+  const setPatients = useCallback((updater) => updateHospSlice('patients', updater), [updateHospSlice]);
+  const setBeds = useCallback((updater) => updateHospSlice('beds', updater), [updateHospSlice]);
+  const setAdmissions = useCallback((updater) => updateHospSlice('admissions', updater), [updateHospSlice]);
+  const setDischarges = useCallback((updater) => updateHospSlice('discharges', updater), [updateHospSlice]);
+  const setStaff = useCallback((updater) => updateHospSlice('staff', updater), [updateHospSlice]);
+  const setMedicalRecords = useCallback((updater) => updateHospSlice('medicalRecords', updater), [updateHospSlice]);
+  const setBills = useCallback((updater) => updateHospSlice('bills', updater), [updateHospSlice]);
+  const setNotifications = useCallback((updater) => updateHospSlice('notifications', updater), [updateHospSlice]);
 
   // Keep the active hospital session scoped to this browser tab.
   useEffect(() => {
@@ -82,6 +358,7 @@ export const HospitalProvider = ({ children }) => {
           const parsed = JSON.parse(saved);
           setHospitalAdmin(parsed);
           setIsHospitalAuthenticated(true);
+          setHospitalProfile(buildProfileFromHospitalUser(parsed));
         }
       } catch {}
     }
@@ -137,54 +414,23 @@ export const HospitalProvider = ({ children }) => {
       }
 
       // If approved, dynamically update hospital profile to the matched hospital
-      const activeHospProfile = {
-        id: matchedHosp?.id || matchedUser?.hospitalId || 'HOSP-001',
-        name: matchedHosp?.name || matchedUser?.hospitalName || DEFAULT_HOSPITAL_PROFILE.name,
-        ownerName: matchedHosp?.ownerName || matchedHosp?.adminName || matchedUser?.fullName || 'Hospital Administrator',
-        adminName: matchedHosp?.adminName || matchedHosp?.ownerName || matchedUser?.fullName || 'Hospital Administrator',
-        registrationNumber: matchedHosp?.registrationNumber || matchedUser?.registrationNumber || DEFAULT_HOSPITAL_PROFILE.registrationNumber,
-        hospitalType: matchedHosp?.type || matchedUser?.hospitalType || DEFAULT_HOSPITAL_PROFILE.hospitalType,
-        contactNumber: matchedHosp?.phone || matchedUser?.phone || DEFAULT_HOSPITAL_PROFILE.contactNumber,
-        emergencyHelpline: matchedHosp?.phone || DEFAULT_HOSPITAL_PROFILE.emergencyHelpline,
+      const activeHospProfile = buildProfileFromHospitalUser({
+        id: matchedHosp?.id || matchedUser?.hospitalId || 'hosp-001',
+        hospitalId: matchedHosp?.id || matchedUser?.hospitalId,
         email: matchedHosp?.email || matchedUser?.email || cleanId,
-        website: `https://${(matchedHosp?.name || 'hospital').toLowerCase().replace(/[^a-z0-9]/g, '')}.inocare360.com`,
-        address: matchedHosp?.address
-          ? `${matchedHosp.address}, ${matchedHosp.city || ''}`
-          : matchedHosp?.city || DEFAULT_HOSPITAL_PROFILE.address,
-        city: matchedHosp?.city || 'Pune',
-        state: matchedHosp?.state || 'Maharashtra',
-        establishedYear: matchedHosp?.establishedYear || new Date().getFullYear(),
-        accreditation: matchedHosp?.accreditation || DEFAULT_HOSPITAL_PROFILE.accreditation,
-        totalBeds: Number(matchedHosp?.totalBeds) || Number(matchedUser?.totalBeds) || 150,
-        availableBeds: Number(matchedHosp?.availableBeds) || Number(matchedUser?.availableBeds) || 150,
-        icuBeds: Math.round((Number(matchedHosp?.totalBeds) || 150) * 0.2),
-        emergencyBeds: Math.round((Number(matchedHosp?.totalBeds) || 150) * 0.1),
-        logo: '/src/assets/logo/inocare-logo.svg',
-        departments:
-          Array.isArray(matchedHosp?.departments) && matchedHosp.departments.length > 0
-            ? matchedHosp.departments
-            : DEFAULT_HOSPITAL_PROFILE.departments,
-        facilities: {
-          emergency24x7: matchedHosp?.emergencyAvailable !== false,
-          icuFacility: true,
-          ambulanceService: true,
-          pharmacyOnSite: true,
-          laboratoryOnSite: true,
-          bloodBank: true,
-          radiologyImaging: true,
-          cafeteria: true,
-          parkingSpace: true,
-        },
-      };
+        code: matchedHosp?.code || matchedUser?.code,
+        fullName: matchedUser?.fullName || matchedHosp?.adminName,
+        hospitalName: matchedHosp?.name || matchedUser?.hospitalName,
+      });
 
       setHospitalProfile(activeHospProfile);
-      try {
-        localStorage.setItem('inocare_hosp_profile', JSON.stringify(activeHospProfile));
-      } catch {}
+      const resolvedScope = sanitizeScopeKey(activeHospProfile.id || activeHospProfile.email);
+      writeStorageJsonIfChanged(`inocare_hosp_profile_${resolvedScope}`, activeHospProfile);
 
       const adminSession = {
         ...DEFAULT_HOSPITAL_ADMIN,
         id: matchedUser?.id || matchedHosp?.id || 'HOSP-ADM-01',
+        hospitalId: activeHospProfile.id,
         email: matchedUser?.email || matchedHosp?.email || cleanId,
         fullName: matchedUser?.fullName || matchedHosp?.adminName || 'Hospital Administrator',
         hospitalName: activeHospProfile.name,
@@ -203,9 +449,10 @@ export const HospitalProvider = ({ children }) => {
       return adminSession;
     }
 
-    // Check credentials (allows default admin or any valid staff matching, or fallback gracefully)
+    // Fallback for default demo hospital admin
     const adminSession = {
       ...DEFAULT_HOSPITAL_ADMIN,
+      hospitalId: 'hosp-001',
       email: cleanId.includes('@') ? cleanId : DEFAULT_HOSPITAL_ADMIN.email,
       fullName: cleanId.includes('@') && !cleanId.includes('hospital')
         ? cleanId.split('@')[0].replace('.', ' ').toUpperCase()
@@ -213,6 +460,7 @@ export const HospitalProvider = ({ children }) => {
       lastLogin: new Date().toLocaleString(),
     };
 
+    setHospitalProfile(buildProfileFromHospitalUser(adminSession));
     setHospitalAdmin(adminSession);
     setIsHospitalAuthenticated(true);
 
@@ -234,30 +482,52 @@ export const HospitalProvider = ({ children }) => {
     } catch {}
   };
 
-  // -------------------------------------------------------------
-  // 2. HOSPITAL PROFILE
-  // -------------------------------------------------------------
-  const [hospitalProfile, setHospitalProfile] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_hosp_profile');
-      if (!saved) return DEFAULT_HOSPITAL_PROFILE;
-      const parsed = JSON.parse(saved);
-      return {
-        ...DEFAULT_HOSPITAL_PROFILE,
-        ...parsed,
-        departments:
-          Array.isArray(parsed?.departments) && parsed.departments.length > 0
-            ? parsed.departments
-            : DEFAULT_HOSPITAL_PROFILE.departments,
-      };
-    } catch {
-      return DEFAULT_HOSPITAL_PROFILE;
-    }
-  });
+  useEffect(() => {
+    if (!isHospitalAuthenticated || !hospitalProfile?.id) return;
+    writeStorageJsonIfChanged(`inocare_hosp_profile_${hospitalScopeKey}`, hospitalProfile);
+    writeStorageJsonIfChanged('inocare_hosp_profile', hospitalProfile);
+  }, [hospitalProfile, isHospitalAuthenticated, hospitalScopeKey]);
+
+  // Persist scoped slices ONLY when state matches active hospital
+  useEffect(() => {
+    if (!isHospitalAuthenticated || hospState.scope !== hospitalScopeKey) return;
+    mergeScopedSliceIntoStorage({ storageKey: 'inocare_hosp_patients', ownSlice: patients, owner: hospitalProfile, matchesFn: matchesHospital, stampFields: hospitalStamp });
+  }, [patients, isHospitalAuthenticated, hospState.scope, hospitalScopeKey, hospitalProfile, hospitalStamp]);
 
   useEffect(() => {
-    localStorage.setItem('inocare_hosp_profile', JSON.stringify(hospitalProfile));
-  }, [hospitalProfile]);
+    if (!isHospitalAuthenticated || hospState.scope !== hospitalScopeKey) return;
+    mergeScopedSliceIntoStorage({ storageKey: 'inocare_hosp_beds', ownSlice: beds, owner: hospitalProfile, matchesFn: matchesHospital, stampFields: hospitalStamp });
+  }, [beds, isHospitalAuthenticated, hospState.scope, hospitalScopeKey, hospitalProfile, hospitalStamp]);
+
+  useEffect(() => {
+    if (!isHospitalAuthenticated || hospState.scope !== hospitalScopeKey) return;
+    mergeScopedSliceIntoStorage({ storageKey: 'inocare_hosp_admissions', ownSlice: admissions, owner: hospitalProfile, matchesFn: matchesHospital, stampFields: hospitalStamp });
+  }, [admissions, isHospitalAuthenticated, hospState.scope, hospitalScopeKey, hospitalProfile, hospitalStamp]);
+
+  useEffect(() => {
+    if (!isHospitalAuthenticated || hospState.scope !== hospitalScopeKey) return;
+    mergeScopedSliceIntoStorage({ storageKey: 'inocare_hosp_discharges', ownSlice: discharges, owner: hospitalProfile, matchesFn: matchesHospital, stampFields: hospitalStamp });
+  }, [discharges, isHospitalAuthenticated, hospState.scope, hospitalScopeKey, hospitalProfile, hospitalStamp]);
+
+  useEffect(() => {
+    if (!isHospitalAuthenticated || hospState.scope !== hospitalScopeKey) return;
+    mergeScopedSliceIntoStorage({ storageKey: 'inocare_hosp_staff', ownSlice: staff, owner: hospitalProfile, matchesFn: matchesHospital, stampFields: hospitalStamp });
+  }, [staff, isHospitalAuthenticated, hospState.scope, hospitalScopeKey, hospitalProfile, hospitalStamp]);
+
+  useEffect(() => {
+    if (!isHospitalAuthenticated || hospState.scope !== hospitalScopeKey) return;
+    mergeScopedSliceIntoStorage({ storageKey: 'inocare_hosp_records', ownSlice: medicalRecords, owner: hospitalProfile, matchesFn: matchesHospital, stampFields: hospitalStamp });
+  }, [medicalRecords, isHospitalAuthenticated, hospState.scope, hospitalScopeKey, hospitalProfile, hospitalStamp]);
+
+  useEffect(() => {
+    if (!isHospitalAuthenticated || hospState.scope !== hospitalScopeKey) return;
+    mergeScopedSliceIntoStorage({ storageKey: 'inocare_hosp_bills', ownSlice: bills, owner: hospitalProfile, matchesFn: matchesHospital, stampFields: hospitalStamp });
+  }, [bills, isHospitalAuthenticated, hospState.scope, hospitalScopeKey, hospitalProfile, hospitalStamp]);
+
+  useEffect(() => {
+    if (!isHospitalAuthenticated || hospState.scope !== hospitalScopeKey) return;
+    mergeScopedSliceIntoStorage({ storageKey: 'inocare_hosp_notifs', ownSlice: notifications, owner: hospitalProfile, matchesFn: matchesHospital, stampFields: hospitalStamp });
+  }, [notifications, isHospitalAuthenticated, hospState.scope, hospitalScopeKey, hospitalProfile, hospitalStamp]);
 
   const updateHospitalProfile = (updates) => {
     const mergedProfile = { ...hospitalProfile, ...updates };
@@ -299,33 +569,6 @@ export const HospitalProvider = ({ children }) => {
   // -------------------------------------------------------------
   // 3. PATIENTS
   // -------------------------------------------------------------
-  const [patients, setPatients] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_hosp_patients');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        const todayStr = new Date().toISOString().split('T')[0];
-        const hasToday = parsed.some((p) => p.registrationDate === todayStr);
-        if (!hasToday && parsed.length > 0) {
-          return parsed.map((p) => {
-            if (p.id === 'INO-PT-1007' || p.id === 'INO-PT-1008') {
-              return { ...p, registrationDate: todayStr };
-            }
-            return p;
-          });
-        }
-        return parsed;
-      }
-      return INITIAL_HOSPITAL_PATIENTS;
-    } catch {
-      return INITIAL_HOSPITAL_PATIENTS;
-    }
-  });
-
-  useEffect(() => {
-    localStorage.setItem('inocare_hosp_patients', JSON.stringify(patients));
-  }, [patients]);
-
   const registerPatient = (patientData) => {
     const newId = `INO-PT-${Math.floor(1000 + Math.random() * 9000)}`;
     const newPatient = {
@@ -363,19 +606,6 @@ export const HospitalProvider = ({ children }) => {
   // -------------------------------------------------------------
   // 4. BEDS
   // -------------------------------------------------------------
-  const [beds, setBeds] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_hosp_beds');
-      return saved ? JSON.parse(saved) : INITIAL_HOSPITAL_BEDS;
-    } catch {
-      return INITIAL_HOSPITAL_BEDS;
-    }
-  });
-
-  useEffect(() => {
-    localStorage.setItem('inocare_hosp_beds', JSON.stringify(beds));
-  }, [beds]);
-
   const addBed = (bedData) => {
     const wardSlug = (bedData.wardName || 'GEN').substring(0, 4).toUpperCase().replace(/\s/g, '');
     const newBed = {
@@ -420,33 +650,6 @@ export const HospitalProvider = ({ children }) => {
   // -------------------------------------------------------------
   // 5. ADMISSIONS (IPD)
   // -------------------------------------------------------------
-  const [admissions, setAdmissions] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_hosp_admissions');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        const todayStr = new Date().toISOString().split('T')[0];
-        const hasToday = parsed.some((a) => a.admissionDate && a.admissionDate.includes(todayStr));
-        if (!hasToday && parsed.length > 0) {
-          return parsed.map((a) => {
-            if (a.id === 'ADM-2026-1004' || a.id === 'ADM-2026-1005') {
-              return { ...a, admissionDate: a.admissionDate.replace(/^\d{4}-\d{2}-\d{2}/, todayStr) };
-            }
-            return a;
-          });
-        }
-        return parsed;
-      }
-      return INITIAL_HOSPITAL_ADMISSIONS;
-    } catch {
-      return INITIAL_HOSPITAL_ADMISSIONS;
-    }
-  });
-
-  useEffect(() => {
-    localStorage.setItem('inocare_hosp_admissions', JSON.stringify(admissions));
-  }, [admissions]);
-
   // End-to-end Admission Flow
   const admitPatient = (admData) => {
     const newAdmId = `ADM-2026-${Math.floor(1000 + Math.random() * 9000)}`;
@@ -538,33 +741,6 @@ export const HospitalProvider = ({ children }) => {
   // -------------------------------------------------------------
   // 6. DISCHARGES (IPD)
   // -------------------------------------------------------------
-  const [discharges, setDischarges] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_hosp_discharges');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        const todayStr = new Date().toISOString().split('T')[0];
-        const hasToday = parsed.some((d) => d.dischargeDate && d.dischargeDate.includes(todayStr));
-        if (!hasToday && parsed.length > 0) {
-          return parsed.map((d) => {
-            if (d.id === 'DIS-2026-0981') {
-              return { ...d, dischargeDate: d.dischargeDate.replace(/^\d{4}-\d{2}-\d{2}/, todayStr) };
-            }
-            return d;
-          });
-        }
-        return parsed;
-      }
-      return INITIAL_HOSPITAL_DISCHARGES;
-    } catch {
-      return INITIAL_HOSPITAL_DISCHARGES;
-    }
-  });
-
-  useEffect(() => {
-    localStorage.setItem('inocare_hosp_discharges', JSON.stringify(discharges));
-  }, [discharges]);
-
   // End-to-end Discharge Flow
   const dischargePatient = (dischargeData) => {
     const newDisId = `DIS-2026-${Math.floor(1000 + Math.random() * 9000)}`;
@@ -656,9 +832,12 @@ export const HospitalProvider = ({ children }) => {
   const [doctors, setDoctors] = useState(() => {
     try {
       const saved = localStorage.getItem('inocare_hosp_doctors');
-      return saved ? JSON.parse(saved) : INITIAL_HOSPITAL_DOCTORS;
+      if (saved) return JSON.parse(saved);
+      return isDemoHospitalAccount(buildProfileFromHospitalUser(getSavedHospitalAdmin()))
+        ? INITIAL_HOSPITAL_DOCTORS
+        : [];
     } catch {
-      return INITIAL_HOSPITAL_DOCTORS;
+      return [];
     }
   });
 
@@ -811,19 +990,6 @@ export const HospitalProvider = ({ children }) => {
   // -------------------------------------------------------------
   // 8. STAFF (Hospital Scoped)
   // -------------------------------------------------------------
-  const [staff, setStaff] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_hosp_staff');
-      return saved ? JSON.parse(saved) : INITIAL_HOSPITAL_STAFF;
-    } catch {
-      return INITIAL_HOSPITAL_STAFF;
-    }
-  });
-
-  useEffect(() => {
-    localStorage.setItem('inocare_hosp_staff', JSON.stringify(staff));
-  }, [staff]);
-
   const addStaff = (staffData) => {
     const newStaff = {
       ...staffData,
@@ -889,9 +1055,11 @@ export const HospitalProvider = ({ children }) => {
     try {
       const merged = getMergedAllAppointments();
       if (merged.length > 0) return merged;
-      return INITIAL_HOSPITAL_APPOINTMENTS.map(normalizeAppointmentRecord).filter(Boolean);
+      return isDemoHospitalAccount(buildProfileFromHospitalUser(getSavedHospitalAdmin()))
+        ? INITIAL_HOSPITAL_APPOINTMENTS.map(normalizeAppointmentRecord).filter(Boolean)
+        : [];
     } catch {
-      return INITIAL_HOSPITAL_APPOINTMENTS;
+      return [];
     }
   });
 
@@ -1014,33 +1182,6 @@ export const HospitalProvider = ({ children }) => {
   // -------------------------------------------------------------
   // 10. MEDICAL RECORDS
   // -------------------------------------------------------------
-  const [medicalRecords, setMedicalRecords] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_hosp_records');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        const todayStr = new Date().toISOString().split('T')[0];
-        const hasToday = parsed.some((r) => r.visitDate === todayStr);
-        if (!hasToday && parsed.length > 0) {
-          return parsed.map((r) => {
-            if (r.id === 'REC-2026-103' || r.id === 'REC-2026-101') {
-              return { ...r, visitDate: todayStr };
-            }
-            return r;
-          });
-        }
-        return parsed;
-      }
-      return INITIAL_HOSPITAL_RECORDS;
-    } catch {
-      return INITIAL_HOSPITAL_RECORDS;
-    }
-  });
-
-  useEffect(() => {
-    localStorage.setItem('inocare_hosp_records', JSON.stringify(medicalRecords));
-  }, [medicalRecords]);
-
   const addMedicalRecord = (recordData) => {
     const newRecord = {
       ...recordData,
@@ -1060,33 +1201,6 @@ export const HospitalProvider = ({ children }) => {
   // -------------------------------------------------------------
   // 11. BILLING & INVOICES
   // -------------------------------------------------------------
-  const [bills, setBills] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_hosp_bills');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        const todayStr = new Date().toISOString().split('T')[0];
-        const hasToday = parsed.some((b) => b.billDate === todayStr);
-        if (!hasToday && parsed.length > 0) {
-          return parsed.map((b) => {
-            if (b.id === 'BILL-2026-004' || b.id === 'BILL-2026-005') {
-              return { ...b, billDate: todayStr };
-            }
-            return b;
-          });
-        }
-        return parsed;
-      }
-      return INITIAL_HOSPITAL_BILLS;
-    } catch {
-      return INITIAL_HOSPITAL_BILLS;
-    }
-  });
-
-  useEffect(() => {
-    localStorage.setItem('inocare_hosp_bills', JSON.stringify(bills));
-  }, [bills]);
-
   const createBill = (billData) => {
     const consultation = Number(billData.consultationCharges) || 0;
     const bed = Number(billData.bedCharges) || 0;
@@ -1161,19 +1275,6 @@ export const HospitalProvider = ({ children }) => {
   // -------------------------------------------------------------
   // 12. NOTIFICATIONS
   // -------------------------------------------------------------
-  const [notifications, setNotifications] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_hosp_notifs');
-      return saved ? JSON.parse(saved) : INITIAL_HOSPITAL_NOTIFICATIONS;
-    } catch {
-      return INITIAL_HOSPITAL_NOTIFICATIONS;
-    }
-  });
-
-  useEffect(() => {
-    localStorage.setItem('inocare_hosp_notifs', JSON.stringify(notifications));
-  }, [notifications]);
-
   const addNotification = (notif) => {
     const newNotif = {
       id: `NOTIF-${Date.now().toString().slice(-6)}`,
@@ -1197,43 +1298,44 @@ export const HospitalProvider = ({ children }) => {
   };
 
   // -------------------------------------------------------------
-  // 13. SETTINGS & PASSWORD
+  // 13. SETTINGS & PASSWORD (Per Hospital Account)
   // -------------------------------------------------------------
-  const [hospitalSettings, setHospitalSettings] = useState(() => {
+  const [hospitalSettingsState, setHospitalSettingsState] = useState(() => {
     try {
-      const saved = localStorage.getItem('inocare_hosp_settings');
-      return saved
-        ? JSON.parse(saved)
-        : {
-            language: 'English',
-            autoBedReleaseOnDischarge: true,
-            requireDoctorSignoffForDischarge: true,
-            smsAlertsEnabled: true,
-            emailAlertsEnabled: true,
-            defaultCurrency: 'INR (₹)',
-            autoGenerateInvoiceOnAdmission: true,
-            bedAlertThreshold: 85, // percent
-          };
-    } catch {
+      const saved = localStorage.getItem(`inocare_hosp_settings_${hospitalScopeKey}`);
       return {
-        language: 'English',
-        autoBedReleaseOnDischarge: true,
-        requireDoctorSignoffForDischarge: true,
-        smsAlertsEnabled: true,
-        emailAlertsEnabled: true,
-        defaultCurrency: 'INR (₹)',
-        autoGenerateInvoiceOnAdmission: true,
-        bedAlertThreshold: 85,
+        scope: hospitalScopeKey,
+        settings: saved ? { ...DEFAULT_HOSPITAL_SETTINGS, ...JSON.parse(saved) } : DEFAULT_HOSPITAL_SETTINGS,
       };
+    } catch {
+      return { scope: hospitalScopeKey, settings: DEFAULT_HOSPITAL_SETTINGS };
     }
   });
 
   useEffect(() => {
-    localStorage.setItem('inocare_hosp_settings', JSON.stringify(hospitalSettings));
-  }, [hospitalSettings]);
+    try {
+      const saved = localStorage.getItem(`inocare_hosp_settings_${hospitalScopeKey}`);
+      setHospitalSettingsState({
+        scope: hospitalScopeKey,
+        settings: saved ? { ...DEFAULT_HOSPITAL_SETTINGS, ...JSON.parse(saved) } : DEFAULT_HOSPITAL_SETTINGS,
+      });
+    } catch {
+      setHospitalSettingsState({ scope: hospitalScopeKey, settings: DEFAULT_HOSPITAL_SETTINGS });
+    }
+  }, [hospitalScopeKey]);
+
+  const hospitalSettings = hospitalSettingsState.settings;
+
+  useEffect(() => {
+    if (!isHospitalAuthenticated || hospitalSettingsState.scope !== hospitalScopeKey) return;
+    writeStorageJsonIfChanged(`inocare_hosp_settings_${hospitalScopeKey}`, hospitalSettings);
+  }, [hospitalSettings, hospitalSettingsState.scope, hospitalScopeKey, isHospitalAuthenticated]);
 
   const updateHospitalSettings = (updates) => {
-    setHospitalSettings((prev) => ({ ...prev, ...updates }));
+    setHospitalSettingsState((prev) => ({
+      ...prev,
+      settings: { ...prev.settings, ...updates },
+    }));
     addNotification({
       type: 'Settings Updated',
       title: 'Hospital Preferences Saved',
@@ -1323,8 +1425,9 @@ export const HospitalProvider = ({ children }) => {
         discharges,
         dischargePatient,
 
-        // Doctors
-        doctors,
+        // Doctors (strictly scoped to this hospital)
+        doctors: hospitalDoctors,
+        allHospitalDoctors: doctors,
         hospitalDoctors,
         addDoctor,
         updateDoctor,

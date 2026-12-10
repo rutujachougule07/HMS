@@ -30,10 +30,13 @@ export default function Appointments() {
   const [newSlot, setNewSlot] = useState('');
 
   const filtered = appointments.filter((apt) => {
+    const statusLower = String(apt.status || '').toLowerCase();
     const matchesTab =
       activeTab === 'All'
         ? true
-        : apt.status.toLowerCase() === activeTab.toLowerCase();
+        : activeTab === 'Upcoming'
+        ? ['upcoming', 'confirmed', 'pending', 'rescheduled'].includes(statusLower)
+        : statusLower === activeTab.toLowerCase();
     const matchesSearch =
       apt.doctorName.toLowerCase().includes(searchTerm.toLowerCase()) ||
       apt.doctorSpecialty.toLowerCase().includes(searchTerm.toLowerCase());
@@ -175,10 +178,10 @@ export default function Appointments() {
                     </h3>
                     <span
                       className={`badge ${
-                        apt.status === 'Upcoming'
-                          ? 'badge-blue'
-                          : apt.status === 'Completed'
+                        apt.status === 'Confirmed' || apt.status === 'Completed'
                           ? 'badge-green'
+                          : apt.status === 'Upcoming' || apt.status === 'Pending' || apt.status === 'Rescheduled'
+                          ? 'badge-blue'
                           : 'badge-danger'
                       }`}
                     >
@@ -221,7 +224,7 @@ export default function Appointments() {
 
               {/* Action Buttons */}
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                {apt.status === 'Upcoming' && (
+                {['Upcoming', 'Confirmed', 'Pending', 'Rescheduled'].includes(apt.status) && (
                   <>
                     <button
                       type="button"

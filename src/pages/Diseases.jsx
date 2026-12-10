@@ -93,7 +93,7 @@ export default function Diseases() {
               backdropFilter: 'blur(10px)',
             }}
           >
-            <HeartPulse size={14} /> {sectionCfg.heroBadge || t.diseases_hero_badge || 'Medical Conditions & Diagnostic Directory'}
+            <HeartPulse size={14} /> {lang !== 'en' ? (t.diseases_hero_badge || sectionCfg.heroBadge) : (sectionCfg.heroBadge || t.diseases_hero_badge || 'Medical Conditions & Diagnostic Directory')}
           </div>
 
           <h1
@@ -106,11 +106,11 @@ export default function Diseases() {
               marginBottom: '16px',
             }}
           >
-            {sectionCfg.heroTitle || t.diseases_hero_title || 'Diseases & Conditions Directory'}
+            {lang !== 'en' ? (t.diseases_hero_title || sectionCfg.heroTitle) : (sectionCfg.heroTitle || t.diseases_hero_title || 'Diseases & Conditions Directory')}
           </h1>
 
           <p style={{ fontSize: '16px', color: 'rgba(255, 255, 255, 0.85)', lineHeight: 1.65, marginBottom: '32px' }}>
-            {sectionCfg.heroSubtitle || t.diseases_hero_subtitle || 'Comprehensive clinical overviews of chronic, acute, and metabolic diseases. Understand primary symptoms, risk factors, evidence-based prevention, and clinical care pathways.'}
+            {lang !== 'en' ? (t.diseases_hero_subtitle || sectionCfg.heroSubtitle) : (sectionCfg.heroSubtitle || t.diseases_hero_subtitle || 'Comprehensive clinical overviews of chronic, acute, and metabolic diseases. Understand primary symptoms, risk factors, evidence-based prevention, and clinical care pathways.')}
           </p>
 
           {/* Search Bar */}

@@ -612,25 +612,17 @@ export default function ReportManagement() {
               </div>
             </div>
 
-            {/* If an uploaded PDF/image file is attached, show that exact file directly */}
-            {viewPdfBlobUrl ? (
+            {/* If an uploaded image file is attached, show that exact image; otherwise show clean report preview */}
+            {viewPdfBlobUrl && isImageDataUrl(currentReport.pdfDataUrl) ? (
               <div style={{ marginBottom: '18px' }}>
                 <div style={{ fontSize: '12px', color: '#4B5563', marginBottom: '8px', fontWeight: 600 }}>
-                  Uploaded Report File: <strong>{currentReport.reportFile || 'Diagnostic_Report.pdf'}</strong>
+                  Uploaded Report File: <strong>{currentReport.reportFile || 'Diagnostic_Report'}</strong>
                 </div>
-                {isImageDataUrl(currentReport.pdfDataUrl) ? (
-                  <img
-                    src={viewPdfBlobUrl}
-                    alt={currentReport.testName || 'Uploaded Report'}
-                    style={{ width: '100%', maxHeight: '480px', objectFit: 'contain', borderRadius: '12px', border: '1px solid #E5E7EB' }}
-                  />
-                ) : (
-                  <iframe
-                    src={viewPdfBlobUrl}
-                    title={currentReport.testName || 'Uploaded Report PDF'}
-                    style={{ width: '100%', height: '480px', borderRadius: '12px', border: '1px solid #E5E7EB' }}
-                  />
-                )}
+                <img
+                  src={viewPdfBlobUrl}
+                  alt={currentReport.testName || 'Uploaded Report'}
+                  style={{ width: '100%', maxHeight: '480px', objectFit: 'contain', borderRadius: '12px', border: '1px solid #E5E7EB' }}
+                />
               </div>
             ) : (
               <>

@@ -17,10 +17,11 @@ import {
   X,
   Eye,
   FileCheck,
+  Send,
 } from 'lucide-react';
 
 export default function PrescriptionManagement() {
-  const { prescriptions, patients, currentDoctor, completeConsultation } = useDoctor();
+  const { prescriptions, patients, currentDoctor, completeConsultation, sendPrescriptionToPatient } = useDoctor();
   const { lang } = useLanguage();
   const location = useLocation();
 
@@ -53,7 +54,13 @@ export default function PrescriptionManagement() {
   ]);
 
   const [previewRx, setPreviewRx] = useState(null);
-  const [createdSuccess, setCreatedSuccess] = useState(false);
+  const [statusBanner, setStatusBanner] = useState('');
+  const [sendToPatientOnGenerate, setSendToPatientOnGenerate] = useState(true);
+
+  const showStatusBanner = (msg) => {
+    setStatusBanner(msg);
+    setTimeout(() => setStatusBanner(''), 4000);
+  };
 
   // Active Selected Patient Object
   const selectedPatientObj =
@@ -118,25 +125,42 @@ export default function PrescriptionManagement() {
 
   const handleGeneratePrescription = (e) => {
     e.preventDefault();
+    const patientName = selectedPatientObj?.name || 'Patient';
     const result = completeConsultation({
       appointmentId: null,
       patientId: selectedPatientObj?.patientId || 'UNKNOWN',
-      patientName: selectedPatientObj?.name || 'Patient',
+      patientName,
+      patientEmail: selectedPatientObj?.email || '',
+      patientUid: selectedPatientObj?.uid || selectedPatientObj?.patientUid || '',
       symptoms: 'Clinical review & prescription generation',
       diagnosis,
-      doctorNotes: `Prescription generated for ${selectedPatientObj?.name || 'Patient'} via Doctor Digital Rx Engine.`,
+      doctorNotes: `Prescription generated for ${patientName} via Doctor Digital Rx Engine.`,
       treatmentGiven: 'Medical pharmacotherapy as listed.',
       followUpInstructions: instructions,
       medicines,
       followUpDate,
+      sendToPatient: sendToPatientOnGenerate,
     });
 
     setIsCreating(false);
-    setCreatedSuccess(true);
+    if (sendToPatientOnGenerate) {
+      showStatusBanner(`Digital Prescription generated and sent to ${patientName}'s Patient Dashboard!`);
+    } else {
+      showStatusBanner(`Digital Prescription saved. Click "Send to Patient Dashboard" anytime to deliver it to ${patientName}.`);
+    }
     if (result.prescription) {
       setPreviewRx(result.prescription);
     }
-    setTimeout(() => setCreatedSuccess(false), 3500);
+  };
+
+  const handleSendToPatientDashboard = (rx) => {
+    if (!rx || !sendPrescriptionToPatient) return;
+    const updated = sendPrescriptionToPatient(rx);
+    if (updated && previewRx && previewRx.id === updated.id) {
+      setPreviewRx(updated);
+    }
+    const rxCode = rx.prescriptionId || rx.rxNumber || rx.id;
+    showStatusBanner(`Prescription ${rxCode} sent to ${rx.patientName || 'Patient'}'s Dashboard & patient notified!`);
   };
 
   return (
@@ -261,7 +285,7 @@ export default function PrescriptionManagement() {
         </div>
       </div>
 
-      {createdSuccess && (
+      {statusBanner && (
         <div
           style={{
             padding: '14px 20px',
@@ -277,7 +301,7 @@ export default function PrescriptionManagement() {
           }}
         >
           <CheckCircle2 size={18} color="#059669" />
-          <span>Digital Prescription generated and synced to Patient's account successfully!</span>
+          <span>{statusBanner}</span>
         </div>
       )}
 
@@ -316,11 +340,22 @@ export default function PrescriptionManagement() {
                     <span style={{ fontSize: '12px', color: '#64748B' }}>Patient ID: {rx.patientId}</span>
                   </div>
 
-                  <div style={{ textAlign: 'right' }}>
+                  <div style={{ textAlign: 'right', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '4px' }}>
                     <div style={{ fontSize: '12px', fontWeight: 700, color: '#0B646B' }}>{rx.date}</div>
-                    <span style={{ fontSize: '11px', fontWeight: 800, color: '#0B646B', padding: '2px 8px', borderRadius: '999px', backgroundColor: '#F0FAFA' }}>
-                      Active
-                    </span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                      <span style={{ fontSize: '11px', fontWeight: 800, color: '#0B646B', padding: '2px 8px', borderRadius: '999px', backgroundColor: '#F0FAFA' }}>
+                        Active
+                      </span>
+                      {rx.sentToPatient ? (
+                        <span style={{ fontSize: '11px', fontWeight: 800, color: '#059669', padding: '2px 8px', borderRadius: '999px', backgroundColor: '#ECFDF5', border: '1px solid #A7F3D0' }}>
+                          Sent to Patient
+                        </span>
+                      ) : (
+                        <span style={{ fontSize: '11px', fontWeight: 800, color: '#B45309', padding: '2px 8px', borderRadius: '999px', backgroundColor: '#FFFBEB', border: '1px solid #FDE68A' }}>
+                          Not Sent
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
 
@@ -361,12 +396,13 @@ export default function PrescriptionManagement() {
               </div>
 
               {/* Action Buttons */}
-              <div style={{ display: 'flex', gap: '10px', paddingTop: '12px', borderTop: '1px solid #F1F5F9' }}>
+              <div style={{ display: 'flex', gap: '10px', paddingTop: '12px', borderTop: '1px solid #F1F5F9', flexWrap: 'wrap' }}>
                 <button
                   type="button"
                   onClick={() => setPreviewRx(rx)}
                   style={{
                     flex: 1,
+                    minWidth: '150px',
                     padding: '8px 14px',
                     borderRadius: '10px',
                     backgroundColor: '#F8FAFC',
@@ -383,6 +419,30 @@ export default function PrescriptionManagement() {
                 >
                   <Eye size={14} />
                   <span>View &amp; Print Rx</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSendToPatientDashboard(rx)}
+                  style={{
+                    flex: 1,
+                    minWidth: '185px',
+                    padding: '8px 14px',
+                    borderRadius: '10px',
+                    backgroundColor: rx.sentToPatient ? '#ECFDF5' : '#0B646B',
+                    border: rx.sentToPatient ? '1.5px solid #A7F3D0' : '1.5px solid #0B646B',
+                    color: rx.sentToPatient ? '#065F46' : '#FFFFFF',
+                    fontSize: '12.5px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '6px',
+                    transition: 'all 0.15s ease',
+                  }}
+                >
+                  {rx.sentToPatient ? <CheckCircle2 size={14} color="#059669" /> : <Send size={14} />}
+                  <span>{rx.sentToPatient ? 'Sent • Resend to Patient' : 'Send to Patient Dashboard'}</span>
                 </button>
               </div>
             </div>
@@ -598,6 +658,52 @@ export default function PrescriptionManagement() {
                 />
               </div>
 
+              {/* Send to Patient Dashboard Option */}
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '12px',
+                  padding: '12px 16px',
+                  borderRadius: '12px',
+                  backgroundColor: sendToPatientOnGenerate ? '#F0FAFA' : '#F8FAFC',
+                  border: sendToPatientOnGenerate ? '1.5px solid #0B646B' : '1.5px solid #E2E8F0',
+                  cursor: 'pointer',
+                  transition: 'all 0.15s ease',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <input
+                    type="checkbox"
+                    checked={sendToPatientOnGenerate}
+                    onChange={(e) => setSendToPatientOnGenerate(e.target.checked)}
+                    style={{ width: '16px', height: '16px', accentColor: '#0B646B', cursor: 'pointer' }}
+                  />
+                  <div>
+                    <div style={{ fontSize: '13px', fontWeight: 800, color: '#0F172A' }}>
+                      Send to Patient&apos;s Dashboard
+                    </div>
+                    <div style={{ fontSize: '11.5px', color: '#64748B' }}>
+                      Deliver this digital prescription and notify {selectedPatientObj?.name || 'the patient'} on their portal dashboard.
+                    </div>
+                  </div>
+                </div>
+                <span
+                  style={{
+                    fontSize: '11px',
+                    fontWeight: 800,
+                    padding: '4px 10px',
+                    borderRadius: '999px',
+                    backgroundColor: sendToPatientOnGenerate ? '#CCFBF1' : '#E2E8F0',
+                    color: sendToPatientOnGenerate ? '#0B646B' : '#475569',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {sendToPatientOnGenerate ? 'Instant Sync ON' : 'Save Only'}
+                </span>
+              </label>
+
               {/* Submit Buttons */}
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', marginTop: '10px' }}>
                 <button
@@ -636,8 +742,10 @@ export default function PrescriptionManagement() {
                   onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = '#074E54')}
                   onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = '#0B646B')}
                 >
-                  <FileCheck size={16} />
-                  <span>Save &amp; Generate Prescription</span>
+                  {sendToPatientOnGenerate ? <Send size={15} /> : <FileCheck size={16} />}
+                  <span>
+                    {sendToPatientOnGenerate ? 'Generate & Send to Patient' : 'Save & Generate Prescription'}
+                  </span>
                 </button>
               </div>
             </form>
@@ -677,7 +785,27 @@ export default function PrescriptionManagement() {
               <div style={{ fontSize: '13px', fontWeight: 800, color: '#0F172A' }}>
                 Prescription Preview: {previewRx.prescriptionId || previewRx.id}
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  onClick={() => handleSendToPatientDashboard(previewRx)}
+                  style={{
+                    padding: '8px 16px',
+                    borderRadius: '999px',
+                    backgroundColor: previewRx.sentToPatient ? '#ECFDF5' : '#059669',
+                    color: previewRx.sentToPatient ? '#065F46' : '#FFFFFF',
+                    border: previewRx.sentToPatient ? '1.5px solid #A7F3D0' : 'none',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '5px',
+                  }}
+                >
+                  {previewRx.sentToPatient ? <CheckCircle2 size={13} color="#059669" /> : <Send size={13} />}
+                  <span>{previewRx.sentToPatient ? 'Sent • Resend to Patient' : 'Send to Patient Dashboard'}</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => window.print()}

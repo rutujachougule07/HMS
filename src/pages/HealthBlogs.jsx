@@ -93,7 +93,7 @@ export default function HealthBlogs() {
               backdropFilter: 'blur(10px)',
             }}
           >
-            <Sparkles size={14} /> {sectionCfg.heroBadge || t.blogs_hero_badge || 'Wellness & Daily Lifestyle Editorial'}
+            <Sparkles size={14} /> {lang !== 'en' ? (t.blogs_hero_badge || sectionCfg.heroBadge) : (sectionCfg.heroBadge || t.blogs_hero_badge || 'Wellness & Daily Lifestyle Editorial')}
           </div>
 
           <h1
@@ -106,11 +106,11 @@ export default function HealthBlogs() {
               marginBottom: '16px',
             }}
           >
-            {sectionCfg.heroTitle || t.blogs_hero_title || 'Health & Wellness Blogs'}
+            {lang !== 'en' ? (t.blogs_hero_title || sectionCfg.heroTitle) : (sectionCfg.heroTitle || t.blogs_hero_title || 'Health & Wellness Blogs')}
           </h1>
 
           <p style={{ fontSize: '16px', color: 'rgba(255, 255, 255, 0.85)', lineHeight: 1.65, marginBottom: '32px' }}>
-            {sectionCfg.heroSubtitle || t.blogs_hero_subtitle || 'Practical healthy habits, nutrition advice, mental wellness, and preventative care written by compassionate healthcare clinicians.'}
+            {lang !== 'en' ? (t.blogs_hero_subtitle || sectionCfg.heroSubtitle) : (sectionCfg.heroSubtitle || t.blogs_hero_subtitle || 'Practical healthy habits, nutrition advice, mental wellness, and preventative care written by compassionate healthcare clinicians.')}
           </p>
 
           {/* Search bar */}

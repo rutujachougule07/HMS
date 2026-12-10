@@ -34,12 +34,13 @@ import {
   ArrowUpRight,
   ShieldCheck,
   Clock,
+  ShoppingBag,
 } from 'lucide-react';
 
 export default function Dashboard() {
   const { user } = useAuth();
-  const { appointments, medicalRecords, payments, showToast } = useData();
-  const { onOpenBooking } = useOutletContext();
+  const { appointments, medicalRecords, prescriptions = [], pharmacyOrders = [], payments, showToast } = useData();
+  const { onOpenBooking, onViewPrescription } = useOutletContext();
   const { t } = useLanguage();
   const navigate = useNavigate();
 
@@ -568,6 +569,265 @@ export default function Dashboard() {
           {/* Tile 8: 24/7 Emergency & Ambulance */}
         </div>
       </div>
+
+      {/* ========================================================================= */}
+      {/* 3. DOCTOR DIGITAL PRESCRIPTIONS RECEIVED ON PATIENT DASHBOARD             */}
+      {/* ========================================================================= */}
+      {prescriptions.length > 0 && (
+        <div
+          className="card"
+          style={{
+            padding: '22px 24px',
+            borderRadius: '20px',
+            border: '1.5px solid #CFEBEE',
+            backgroundColor: '#FFFFFF',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '16px',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <div
+                style={{
+                  width: '36px',
+                  height: '36px',
+                  borderRadius: '10px',
+                  backgroundColor: '#ECFDF5',
+                  color: '#059669',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Pill size={20} />
+              </div>
+              <div>
+                <h2 style={{ fontSize: '18px', fontWeight: 850, color: '#0F172A', margin: 0 }}>
+                  Doctor Prescriptions (e-Rx)
+                </h2>
+                <p style={{ fontSize: '12.5px', color: '#64748B', margin: 0 }}>
+                  Digital prescriptions sent directly by your consulting doctors
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => navigate('/dashboard/prescriptions', { state: { tab: 'prescriptions' } })}
+              className="btn btn-outline-primary btn-sm"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: 700 }}
+            >
+              <span>View All ({prescriptions.length})</span>
+              <ChevronRight size={14} />
+            </button>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '14px' }}>
+            {prescriptions.slice(0, 3).map((rx) => {
+              const meds = Array.isArray(rx.medications)
+                ? rx.medications
+                : Array.isArray(rx.medicines)
+                ? rx.medicines
+                : [];
+              return (
+                <div
+                  key={rx.id}
+                  style={{
+                    padding: '16px',
+                    borderRadius: '14px',
+                    backgroundColor: '#F8FAFC',
+                    border: '1px solid #E2E8F0',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'space-between',
+                    gap: '12px',
+                  }}
+                >
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
+                      <span style={{ fontSize: '11px', fontWeight: 800, color: '#0D47A1', backgroundColor: '#DBEAFE', padding: '2px 8px', borderRadius: '6px' }}>
+                        {rx.rxNumber || rx.prescriptionId || rx.id}
+                      </span>
+                      <span style={{ fontSize: '11.5px', fontWeight: 600, color: '#64748B' }}>{rx.date}</span>
+                    </div>
+                    <div style={{ fontSize: '14px', fontWeight: 800, color: '#0F172A' }}>
+                      {rx.doctorName || 'Consulting Doctor'}
+                    </div>
+                    <div style={{ fontSize: '12px', color: '#059669', fontWeight: 700 }}>
+                      {rx.doctorSpecialty || 'Specialist'} • {meds.length} Medicine{meds.length === 1 ? '' : 's'}
+                    </div>
+                    {rx.diagnosis && (
+                      <div style={{ fontSize: '12.5px', color: '#475569', marginTop: '6px', lineHeight: 1.4 }}>
+                        <strong>Diagnosis:</strong> {rx.diagnosis}
+                      </div>
+                    )}
+                  </div>
+
+                  <div style={{ display: 'flex', gap: '8px' }}>
+                    <button
+                      type="button"
+                      onClick={() => onViewPrescription && onViewPrescription(rx)}
+                      className="btn btn-primary btn-sm"
+                      style={{ flex: 1, fontSize: '12px', gap: '5px' }}
+                    >
+                      <FileText size={13} /> View Full e-Rx
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => navigate('/dashboard/prescriptions', { state: { tab: 'prescriptions' } })}
+                      style={{
+                        padding: '6px 12px',
+                        borderRadius: '8px',
+                        border: '1px solid #CBD5E1',
+                        backgroundColor: '#FFFFFF',
+                        color: '#334155',
+                        fontSize: '12px',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Order
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* 4. PHARMACY PRESCRIPTION ORDER UPDATES ON PATIENT DASHBOARD               */}
+      {/* ========================================================================= */}
+      {pharmacyOrders.length > 0 && (
+        <div
+          className="card"
+          style={{
+            padding: '22px 24px',
+            borderRadius: '20px',
+            border: '1.5px solid #FDE68A',
+            backgroundColor: '#FFFFFF',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '16px',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <div
+                style={{
+                  width: '36px',
+                  height: '36px',
+                  borderRadius: '10px',
+                  backgroundColor: '#FFFBEB',
+                  color: '#D97706',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <ShoppingBag size={20} />
+              </div>
+              <div>
+                <h2 style={{ fontSize: '18px', fontWeight: 850, color: '#0F172A', margin: 0 }}>
+                  Pharmacy Prescription Orders
+                </h2>
+                <p style={{ fontSize: '12.5px', color: '#64748B', margin: 0 }}>
+                  Live confirmation and delivery status updates from your medical store
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => navigate('/dashboard/prescriptions', { state: { tab: 'orders' } })}
+              className="btn btn-outline-primary btn-sm"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: 700 }}
+            >
+              <span>Track All Orders ({pharmacyOrders.length})</span>
+              <ChevronRight size={14} />
+            </button>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: '14px' }}>
+            {pharmacyOrders.slice(0, 3).map((ord) => {
+              const st = ord.status || 'New Order';
+              const isConfirmedLike = ['Confirmed', 'Verified', 'Processing', 'Ready for Delivery', 'Out for Delivery', 'Delivered'].includes(st);
+              const isCancelled = st === 'Cancelled';
+              const statusBg = isCancelled ? '#FEF2F2' : isConfirmedLike ? '#ECFDF5' : '#FFFBEB';
+              const statusColor = isCancelled ? '#DC2626' : isConfirmedLike ? '#059669' : '#B45309';
+              const meds = Array.isArray(ord.medicines) ? ord.medicines : [];
+
+              return (
+                <div
+                  key={ord.id}
+                  style={{
+                    padding: '16px',
+                    borderRadius: '14px',
+                    backgroundColor: '#F8FAFC',
+                    border: isConfirmedLike ? '1.5px solid #A7F3D0' : '1px solid #E2E8F0',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'space-between',
+                    gap: '12px',
+                  }}
+                >
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
+                      <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#0F172A', fontFamily: 'monospace' }}>
+                        {ord.id}
+                      </span>
+                      <span
+                        style={{
+                          fontSize: '11px',
+                          fontWeight: 800,
+                          padding: '3px 9px',
+                          borderRadius: '999px',
+                          backgroundColor: statusBg,
+                          color: statusColor,
+                        }}
+                      >
+                        {st}
+                      </span>
+                    </div>
+
+                    <div style={{ fontSize: '14px', fontWeight: 800, color: '#059669', display: 'flex', alignItems: 'center', gap: '5px' }}>
+                      <Building2 size={14} />
+                      <span>{ord.pharmacyName || 'INOCARE Partner Pharmacy'}</span>
+                    </div>
+
+                    <div style={{ fontSize: '12px', color: '#475569', marginTop: '6px', lineHeight: 1.45 }}>
+                      {meds.slice(0, 3).map((m, idx) => (
+                        <div key={idx}>
+                          • {m.medicineName} (x{m.quantity})
+                        </div>
+                      ))}
+                      {meds.length > 3 && (
+                        <div style={{ color: '#64748B', fontWeight: 600 }}>+{meds.length - 3} more item(s)</div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', paddingTop: '8px', borderTop: '1px solid #E2E8F0' }}>
+                    <span style={{ fontSize: '13px', fontWeight: 800, color: '#0F172A' }}>
+                      {Number(ord.totalAmount) > 0 ? `₹${ord.totalAmount}` : 'Quote Pending'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => navigate('/dashboard/prescriptions', { state: { tab: 'orders' } })}
+                      className="btn btn-primary btn-sm"
+                      style={{ fontSize: '12px', gap: '5px' }}
+                    >
+                      View Order Details <ChevronRight size={13} />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* ========================================================================= */}
       {/* MODAL: INTERACTIVE DOCTOR VIDEO CALL (ONLINE CONSULTATION) */}

@@ -88,7 +88,7 @@ export default function HealthVideos() {
               backdropFilter: 'blur(10px)',
             }}
           >
-            <PlayCircle size={14} /> {sectionCfg.heroBadge || t.videos_hero_badge || 'Physician Video Lectures & Demonstrations'}
+            <PlayCircle size={14} /> {lang !== 'en' ? (t.videos_hero_badge || sectionCfg.heroBadge) : (sectionCfg.heroBadge || t.videos_hero_badge || 'Physician Video Lectures & Demonstrations')}
           </div>
 
           <h1
@@ -101,11 +101,11 @@ export default function HealthVideos() {
               marginBottom: '16px',
             }}
           >
-            {sectionCfg.heroTitle || t.videos_hero_title || 'Health & Medical Video Hub'}
+            {lang !== 'en' ? (t.videos_hero_title || sectionCfg.heroTitle) : (sectionCfg.heroTitle || t.videos_hero_title || 'Health & Medical Video Hub')}
           </h1>
 
           <p style={{ fontSize: '16px', color: 'rgba(255, 255, 255, 0.85)', lineHeight: 1.65, marginBottom: '32px' }}>
-            {sectionCfg.heroSubtitle || t.videos_hero_subtitle || 'Watch hospital specialist physicians explain diagnostic tests, surgical innovations, mobility routines, and everyday wellness in crystal-clear visual formats.'}
+            {lang !== 'en' ? (t.videos_hero_subtitle || sectionCfg.heroSubtitle) : (sectionCfg.heroSubtitle || t.videos_hero_subtitle || 'Watch hospital specialist physicians explain diagnostic tests, surgical innovations, mobility routines, and everyday wellness in crystal-clear visual formats.')}
           </p>
 
           {/* Search bar */}

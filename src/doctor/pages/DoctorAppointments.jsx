@@ -38,11 +38,17 @@ export default function DoctorAppointments() {
   const [newDate, setNewDate] = useState('');
   const [newTime, setNewTime] = useState('');
   const [rejectModal, setRejectModal] = useState({ isOpen: false, appointment: null, reason: '' });
+  const [actionNotice, setActionNotice] = useState('');
+
+  const showNotice = (msg) => {
+    setActionNotice(msg);
+    setTimeout(() => setActionNotice(''), 4000);
+  };
 
   // Filter appointments
   const filteredAppointments = appointments.filter((apt) => {
     // Status filter
-    if (activeTab === 'pending' && apt.status !== 'Pending') return false;
+    if (activeTab === 'pending' && apt.status !== 'Pending' && apt.status !== 'Upcoming') return false;
     if (activeTab === 'confirmed' && apt.status !== 'Confirmed') return false;
     if (activeTab === 'completed' && apt.status !== 'Completed') return false;
     if (activeTab === 'cancelled' && apt.status !== 'Cancelled' && apt.status !== 'Rejected') return false;
@@ -58,22 +64,31 @@ export default function DoctorAppointments() {
     return true;
   });
 
-  const pendingCount = appointments.filter((a) => a.status === 'Pending').length;
+  const pendingCount = appointments.filter((a) => a.status === 'Pending' || a.status === 'Upcoming').length;
   const confirmedCount = appointments.filter((a) => a.status === 'Confirmed').length;
   const completedCount = appointments.filter((a) => a.status === 'Completed').length;
+
+  const handleAcceptRequest = (apt) => {
+    acceptAppointment(apt.id);
+    showNotice(`Appointment confirmed & notification sent to ${apt.patientName || 'patient'}.`);
+  };
 
   const handleConfirmReschedule = (e) => {
     e.preventDefault();
     if (!rescheduleModal.appointment || !newDate || !newTime) return;
+    const patientName = rescheduleModal.appointment.patientName || 'patient';
     rescheduleAppointment(rescheduleModal.appointment.id, newDate, newTime);
     setRescheduleModal({ isOpen: false, appointment: null });
+    showNotice(`Appointment rescheduled & confirmation notification sent to ${patientName}.`);
   };
 
   const handleConfirmReject = (e) => {
     e.preventDefault();
     if (!rejectModal.appointment) return;
+    const patientName = rejectModal.appointment.patientName || 'patient';
     rejectAppointment(rejectModal.appointment.id, rejectModal.reason || 'Doctor unavailable at this slot');
     setRejectModal({ isOpen: false, appointment: null, reason: '' });
+    showNotice(`Appointment cancelled & patient ${patientName} has been notified.`);
   };
 
   const availableSlotsForNewDate = newDate ? generateSlots(newDate).slots.filter((s) => !s.isBooked) : [];
@@ -167,6 +182,25 @@ export default function DoctorAppointments() {
       </div>
 
       {/* Filter Tabs and Search Bar */}
+      {actionNotice && (
+        <div
+          style={{
+            padding: '12px 18px',
+            borderRadius: '14px',
+            backgroundColor: '#ECFDF5',
+            border: '1.5px solid #A7F3D0',
+            color: '#065F46',
+            fontSize: '13.5px',
+            fontWeight: 750,
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+          }}
+        >
+          <CheckCircle2 size={17} color="#059669" />
+          <span>{actionNotice}</span>
+        </div>
+      )}
       <div
         style={{
           display: 'flex',
@@ -261,7 +295,7 @@ export default function DoctorAppointments() {
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
           {filteredAppointments.map((apt) => {
-            const isPending = apt.status === 'Pending';
+            const isPending = apt.status === 'Pending' || apt.status === 'Upcoming';
             const isConfirmed = apt.status === 'Confirmed';
             const isCompleted = apt.status === 'Completed';
             const isCancelled = apt.status === 'Cancelled' || apt.status === 'Rejected';
@@ -371,7 +405,7 @@ export default function DoctorAppointments() {
                     <>
                       <button
                         type="button"
-                        onClick={() => acceptAppointment(apt.id)}
+                        onClick={() => handleAcceptRequest(apt)}
                         style={{
                           padding: '9px 18px',
                           borderRadius: '999px',

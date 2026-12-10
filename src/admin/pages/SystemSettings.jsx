@@ -10,14 +10,28 @@ import {
   Check,
   RefreshCw,
   Download,
+  Trash2,
 } from 'lucide-react';
 import { useAdmin } from '../context/AdminContext';
 
 export default function SystemSettings() {
-  const { systemSettings, updateSystemSettings } = useAdmin();
+  const { systemSettings, updateSystemSettings, clearAllAdminData } = useAdmin();
   const [activeTab, setActiveTab] = useState('general'); // 'general' | 'security' | 'payments' | 'backup'
   const [formData, setFormData] = useState({ ...systemSettings });
   const [savedSuccess, setSavedSuccess] = useState(false);
+  const [purgedSuccess, setPurgedSuccess] = useState(false);
+  const [isPurging, setIsPurging] = useState(false);
+
+  const handlePurgeAllData = async () => {
+    setIsPurging(true);
+    try {
+      await clearAllAdminData();
+      setPurgedSuccess(true);
+      setTimeout(() => setPurgedSuccess(false), 3000);
+    } finally {
+      setIsPurging(false);
+    }
+  };
 
   const handleSave = (e) => {
     e.preventDefault();
@@ -322,7 +336,7 @@ export default function SystemSettings() {
               </div>
             </div>
 
-            <div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', alignItems: 'center' }}>
               <button
                 type="button"
                 onClick={handleExportFullJSON}
@@ -343,6 +357,36 @@ export default function SystemSettings() {
               >
                 <Download size={16} />
                 <span>Export System Configuration JSON</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handlePurgeAllData}
+                disabled={isPurging}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  padding: '11px 18px',
+                  borderRadius: '10px',
+                  backgroundColor: '#DC2626',
+                  color: '#FFFFFF',
+                  fontSize: '13px',
+                  fontWeight: 700,
+                  border: 'none',
+                  cursor: isPurging ? 'not-allowed' : 'pointer',
+                  opacity: isPurging ? 0.7 : 1,
+                  boxShadow: '0 4px 12px rgba(220, 38, 38, 0.25)',
+                }}
+              >
+                <Trash2 size={16} />
+                <span>
+                  {isPurging
+                    ? 'Deleting All Data...'
+                    : purgedSuccess
+                    ? 'All Dashboard & Super Admin Data Deleted!'
+                    : 'Delete All Super Admin & Portal Data'}
+                </span>
               </button>
             </div>
           </div>

@@ -1,8 +1,17 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
-import { signInWithEmailAndPassword, signOut } from 'firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  signOut,
+} from 'firebase/auth';
 import { auth } from '../firebase';
 import { INITIAL_USER } from '../data/mockData';
 import { resolveDoctorProfile } from '../doctor/data/doctorMockData';
+import {
+  saveUserProfileToFirestore,
+  fetchUserProfileFromFirestore,
+  hydrateAuthenticatedFromFirestore,
+} from '../services/firestoreSync';
 
 const AuthContext = createContext(null);
 
@@ -601,12 +610,36 @@ export const AuthProvider = ({ children }) => {
     } else {
       // STRICT PATIENT LOGIN: MUST BE REGISTERED!
       const registeredList = getRegisteredUsers();
-      const matchedPatient = registeredList.find(
+      let matchedPatient = registeredList.find(
         (u) =>
           u.email?.toLowerCase() === lowerEmail ||
           u.patientId?.toLowerCase() === lowerEmail ||
           (u.phone && u.phone.trim() === cleanInput)
       );
+
+      if (!matchedPatient && cleanInput.includes('@')) {
+        // Fallback: authenticate against Firebase Auth + Firestore if local cache was cleared
+        try {
+          const cred = await signInWithEmailAndPassword(auth, lowerEmail, password);
+          const remoteProfile = await fetchUserProfileFromFirestore(cred.user.uid);
+          matchedPatient = {
+            ...INITIAL_USER,
+            ...(remoteProfile || {}),
+            id: remoteProfile?.id || `usr-${cred.user.uid.slice(0, 6)}`,
+            uid: cred.user.uid,
+            fullName: remoteProfile?.fullName || cred.user.displayName || lowerEmail.split('@')[0],
+            email: cred.user.email || lowerEmail,
+            role: remoteProfile?.role || 'patient',
+            status: remoteProfile?.status || 'Active',
+            approvalStatus: remoteProfile?.approvalStatus || 'Approved',
+          };
+          try {
+            localStorage.setItem('inocare_registered_users', JSON.stringify([matchedPatient, ...registeredList]));
+          } catch {}
+        } catch {
+          matchedPatient = null;
+        }
+      }
 
       if (!matchedPatient) {
         throw new Error(
@@ -614,7 +647,7 @@ export const AuthProvider = ({ children }) => {
         );
       }
 
-      // Validate Password
+      // Validate Password (if locally stored; Firebase Auth already verified otherwise)
       if (matchedPatient.password && matchedPatient.password !== password) {
         throw new Error('Incorrect password. Please enter the valid password you created during registration.');
       }
@@ -623,8 +656,42 @@ export const AuthProvider = ({ children }) => {
         ...INITIAL_USER,
         ...matchedPatient,
         role: 'patient',
+        status: matchedPatient.status || 'Active',
         title: 'Verified Patient',
       };
+    }
+
+    // Ensure a live Firebase Auth session so Cloud Firestore reads/writes succeed
+    const targetEmail = currentUser?.email?.trim().toLowerCase();
+    if (targetEmail && targetEmail.includes('@')) {
+      let fbUser = auth.currentUser?.email?.toLowerCase() === targetEmail ? auth.currentUser : null;
+      if (!fbUser) {
+        try {
+          const cred = await signInWithEmailAndPassword(auth, targetEmail, password);
+          fbUser = cred.user;
+        } catch (authErr) {
+          if (authErr?.code === 'auth/user-not-found' || authErr?.code === 'auth/invalid-credential') {
+            try {
+              const created = await createUserWithEmailAndPassword(auth, targetEmail, password);
+              fbUser = created.user;
+            } catch {
+              fbUser = null;
+            }
+          }
+        }
+      }
+      if (fbUser) {
+        currentUser = { ...currentUser, uid: fbUser.uid };
+        if (!isAdmin) {
+          try {
+            const existingDoc = await fetchUserProfileFromFirestore(fbUser.uid);
+            if (!existingDoc) {
+              await saveUserProfileToFirestore(currentUser, fbUser.uid, { selfRegister: true });
+            }
+          } catch {}
+        }
+        hydrateAuthenticatedFromFirestore(fbUser).catch(() => {});
+      }
     }
 
     sessionStorage.setItem('inocare_token', 'inocare_session_token_' + Date.now());
@@ -676,6 +743,26 @@ export const AuthProvider = ({ children }) => {
       throw new Error('An account with this email address already exists. Please login with your registered credentials.');
     }
 
+    // Create or link Firebase Auth user so Cloud Firestore saves with authenticated uid
+    let firebaseUser = null;
+    if (normalizedEmail && normalizedEmail.includes('@') && userData.password) {
+      try {
+        const credential = await createUserWithEmailAndPassword(auth, normalizedEmail, userData.password);
+        firebaseUser = credential.user;
+      } catch (authErr) {
+        if (authErr?.code === 'auth/email-already-in-use') {
+          try {
+            const signInCred = await signInWithEmailAndPassword(auth, normalizedEmail, userData.password);
+            firebaseUser = signInCred.user;
+          } catch {
+            throw new Error('An account with this email address already exists. Please login with your registered credentials.');
+          }
+        } else {
+          console.warn('Firebase Auth registration warning:', authErr?.code || authErr?.message);
+        }
+      }
+    }
+
     const patientId = isDoctor
       ? `DOC-${Math.floor(1000 + Math.random() * 9000)}`
       : isHospital
@@ -690,13 +777,16 @@ export const AuthProvider = ({ children }) => {
 
     const hospitalFacilityId = isHospital ? `hosp-${Date.now().toString().slice(-4)}` : undefined;
     const hospitalCode = isHospital ? `HOSP-${Math.floor(1000 + Math.random() * 9000)}` : undefined;
+    const labFacilityId = isLab ? `lab-${Date.now().toString().slice(-5)}` : undefined;
     const pharmacyFacilityId = isPharmacy ? `pharma-${Date.now().toString().slice(-5)}` : undefined;
 
     const newUser = {
       ...INITIAL_USER,
       id: `usr-${Date.now().toString().slice(-4)}`,
+      uid: firebaseUser?.uid || undefined,
       fullName: userData.fullName?.trim() || (isHospital ? 'Hospital Administrator' : 'Patient User'),
       hospitalName: userData.hospitalName?.trim() || userData.fullName?.trim() || (isHospital ? 'General Hospital' : undefined),
+      labName: isLab ? (userData.labName?.trim() || userData.hospitalName?.trim() || userData.fullName?.trim()) : undefined,
       pharmacyName: isPharmacy ? (userData.pharmacyName?.trim() || userData.hospitalName?.trim() || userData.fullName?.trim()) : undefined,
       email: normalizedEmail,
       phone: userData.phone?.trim() || '',
@@ -714,6 +804,7 @@ export const AuthProvider = ({ children }) => {
       patientId: isHospital ? hospitalCode : patientId,
       code: hospitalCode,
       hospitalId: hospitalFacilityId,
+      labId: labFacilityId,
       pharmacyId: pharmacyFacilityId,
       registrationNumber: userData.registrationNumber || (isHospital ? `HOSP-REG-${Math.floor(1000 + Math.random() * 9000)}` : undefined),
       hospitalType: userData.hospitalType || userData.type || (isHospital ? 'Multi-Specialty Hospital' : undefined),
@@ -736,6 +827,12 @@ export const AuthProvider = ({ children }) => {
       localStorage.setItem('inocare_registered_users', JSON.stringify(updatedUsers));
     } catch (e) {
       console.error('Error saving registered user:', e);
+    }
+
+    if (firebaseUser) {
+      saveUserProfileToFirestore(newUser, firebaseUser.uid, { selfRegister: !isAdmin }).catch((err) => {
+        console.warn('Could not persist user registration to Firestore:', err?.message || err);
+      });
     }
 
     if (isDoctor) {
@@ -821,7 +918,7 @@ export const AuthProvider = ({ children }) => {
       } catch {}
     } else if (isLab) {
       // Save lab to admin pool so admin can review & approve
-      const labId = `lab-${Date.now().toString().slice(-5)}`;
+      const labId = newUser.labId || `lab-${Date.now().toString().slice(-5)}`;
       const labCode = `NABL-LAB-${Math.floor(1000 + Math.random() * 9000)}`;
       let labPool = [];
       try {
@@ -1029,6 +1126,9 @@ export const AuthProvider = ({ children }) => {
     setUser((prev) => {
       const updated = { ...prev, ...updatedFields };
       sessionStorage.setItem('inocare_user', JSON.stringify(updated));
+      if (auth.currentUser) {
+        saveUserProfileToFirestore(updated, auth.currentUser.uid, { selfRegister: false }).catch(() => {});
+      }
       return updated;
     });
   };

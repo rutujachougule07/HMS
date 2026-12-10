@@ -70,7 +70,7 @@ export default function PrescriptionModal({ prescription, isOpen, onClose }) {
               <div style={{ fontSize: '15px', fontWeight: 700, color: '#0D47A1' }}>
                 {prescription.doctorName}
               </div>
-              <div style={{ fontSize: '13px', color: '#64748B' }}>{prescription.doctorSpecialty}</div>
+              <div style={{ fontSize: '13px', color: '#64748B' }}>{prescription.doctorSpecialty || 'Specialist'}</div>
               <div style={{ fontSize: '12px', color: '#94A3B8' }}>Reg. #MED-INO-99241</div>
             </div>
           </div>
@@ -90,7 +90,7 @@ export default function PrescriptionModal({ prescription, isOpen, onClose }) {
                 Prescription ID
               </span>
               <div style={{ fontSize: '14px', fontWeight: 700, color: '#1E293B' }}>
-                {prescription.rxNumber}
+                {prescription.rxNumber || prescription.prescriptionId || prescription.id}
               </div>
             </div>
             <div>
@@ -106,7 +106,7 @@ export default function PrescriptionModal({ prescription, isOpen, onClose }) {
                 Patient ID
               </span>
               <div style={{ fontSize: '14px', fontWeight: 600, color: '#1E293B' }}>
-                INO-8842-US
+                {prescription.patientId || 'INO-PATIENT'}
               </div>
             </div>
             <div>
@@ -151,7 +151,7 @@ export default function PrescriptionModal({ prescription, isOpen, onClose }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {prescription.medications.map((med, idx) => (
+                  {(prescription.medications || prescription.medicines || []).map((med, idx) => (
                     <tr key={idx} style={{ borderBottom: '1px solid #F1F5F9' }}>
                       <td style={{ padding: '12px', fontWeight: 700, color: '#0D47A1' }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -208,7 +208,7 @@ export default function PrescriptionModal({ prescription, isOpen, onClose }) {
                   paddingBottom: '4px',
                 }}
               >
-                Dr. Sarah Jenkins
+                {prescription.doctorName || 'Attending Physician'}
               </div>
               <div style={{ fontSize: '11px', color: '#64748B', marginTop: '4px' }}>
                 Authorized Medical Signature

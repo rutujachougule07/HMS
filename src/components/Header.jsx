@@ -76,7 +76,13 @@ export default function Header() {
       color: '#B91C1C',
       ...(hubConfig.videos || {}),
     },
-  ].filter((item) => item.enabled !== false);
+  ]
+    .filter((item) => item.enabled !== false)
+    .map((item) => ({
+      ...item,
+      title: lang !== 'en' ? (t[`hub_${item.key}_title`] || item.title) : item.title,
+      description: lang !== 'en' ? (t[`hub_${item.key}_desc`] || item.description) : item.description,
+    }));
   const navigate = useNavigate();
   const location = useLocation();
   const langRef = useRef(null);
@@ -286,7 +292,7 @@ export default function Header() {
                 cursor: 'pointer',
               }}
             >
-              <span>{hubConfig.menuLabel || t.nav_healthHub || 'Health Hub'}</span>
+              <span>{lang !== 'en' ? (t.nav_healthHub || 'Health Hub') : (hubConfig.menuLabel || t.nav_healthHub || 'Health Hub')}</span>
               <ChevronDown
                 size={14}
                 style={{
@@ -584,7 +590,7 @@ export default function Header() {
           {/* Mobile CMS Health Hub Links */}
           <div style={{ paddingTop: '10px', borderTop: '1px solid rgba(0, 75, 112, 0.12)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
             <div style={{ fontSize: '12px', fontWeight: 800, color: '#c95f08', textTransform: 'uppercase', letterSpacing: '0.12em' }}>
-              {hubConfig.menuLabel || t.nav_healthHub || 'Health Knowledge Hub'}:
+              {lang !== 'en' ? (t.nav_healthHub || 'Health Knowledge Hub') : (hubConfig.menuLabel || t.nav_healthHub || 'Health Knowledge Hub')}:
             </div>
             {healthHubItems.map((item) => {
               const IconComp = item.icon;

@@ -1,5 +1,15 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
 import { useAuth } from '../../context/AuthContext';
+import { savePatientNotificationToFirestore } from '../../services/firestoreSync';
+import {
+  isDemoPharmacyAccount,
+  loadScopedSlice,
+  matchesPharmacy,
+  mergeScopedSliceIntoStorage,
+  readStorageArraySafe,
+  sanitizeScopeKey,
+  writeStorageJsonIfChanged,
+} from '../../utils/accountScope';
 import {
   DEFAULT_PHARMACY_PROFILE,
   INITIAL_MEDICINES,
@@ -14,181 +24,284 @@ import {
 
 const PharmacyContext = createContext(null);
 
+const buildPharmacyProfileFromUser = (user) => {
+  const isPharmaRole = user && (user.role === 'pharmacy' || user.role === 'pharmacy_admin');
+  if (!isPharmaRole) return DEFAULT_PHARMACY_PROFILE;
+
+  let matched = null;
+  try {
+    const pharmaRaw = localStorage.getItem('inocare_admin_pharmacies');
+    if (pharmaRaw) {
+      const pharmaList = JSON.parse(pharmaRaw);
+      matched = (Array.isArray(pharmaList) ? pharmaList : []).find(
+        (pharmacy) =>
+          (user.email && pharmacy.email?.toLowerCase() === user.email.toLowerCase()) ||
+          (user.pharmacyId && pharmacy.id === user.pharmacyId) ||
+          (user.id && pharmacy.pharmacyUserId === user.id)
+      );
+    }
+  } catch {}
+
+  const resolvedId = matched?.id || user.pharmacyId || user.id || DEFAULT_PHARMACY_PROFILE.id;
+  const resolvedEmail = matched?.email || user.email || DEFAULT_PHARMACY_PROFILE.email;
+  const scopeKey = sanitizeScopeKey(resolvedId || resolvedEmail);
+
+  let savedProfile = null;
+  try {
+    const raw = localStorage.getItem(`inocare_pharmacy_profile_${scopeKey}`);
+    if (raw) savedProfile = JSON.parse(raw);
+  } catch {}
+
+  if (savedProfile && typeof savedProfile === 'object') {
+    return { ...DEFAULT_PHARMACY_PROFILE, ...savedProfile };
+  }
+
+  if (isDemoPharmacyAccount({ id: resolvedId, email: resolvedEmail })) {
+    return {
+      ...DEFAULT_PHARMACY_PROFILE,
+      id: matched?.id || 'pharma-001',
+      email: resolvedEmail,
+    };
+  }
+
+  const pharmaName =
+    matched?.name || user.pharmacyName || user.hospitalName || user.fullName || 'Medical Store & Pharmacy';
+  return {
+    ...DEFAULT_PHARMACY_PROFILE,
+    id: resolvedId,
+    name: pharmaName,
+    pharmacyName: pharmaName,
+    licenseNumber:
+      matched?.licenseNumber || matched?.pharmacistRegNo || user.registrationNumber || 'DL-PENDING',
+    email: resolvedEmail,
+    phone: matched?.phone || user.phone || '',
+    city: matched?.city || user.city || '',
+    address: matched?.address || user.address || '',
+    pharmacistDetails: matched?.manager || matched?.ownerName || user.fullName || 'Chief Pharmacist',
+    isVerified: true,
+    verificationBadge: 'FDA Licensed & Active Medical Store',
+  };
+};
+
+const getPharmacyStamp = (profile) => {
+  if (!profile) return {};
+  return {
+    pharmacyId: profile.id || '',
+    pharmacyName: profile.name || profile.pharmacyName || '',
+    pharmacyEmail: profile.email || '',
+  };
+};
+
+const loadAllPharmacyData = (profile, scopeKey, isAuthenticated) => {
+  if (!isAuthenticated || !profile) {
+    return {
+      scope: scopeKey,
+      medicines: [],
+      inventory: [],
+      expiryRecords: [],
+      orders: [],
+      prescriptions: [],
+      bills: [],
+      deliveries: [],
+    };
+  }
+  const isDemo = isDemoPharmacyAccount(profile);
+  const stamp = getPharmacyStamp(profile);
+
+  return {
+    scope: scopeKey,
+    medicines: loadScopedSlice({
+      storageKey: 'inocare_pharmacy_medicines',
+      owner: profile,
+      matchesFn: matchesPharmacy,
+      isDemo,
+      demoFallback: INITIAL_MEDICINES,
+      stampFields: stamp,
+      seedId: `ph_med_${scopeKey}`,
+    }),
+    inventory: loadScopedSlice({
+      storageKey: 'inocare_pharmacy_inventory',
+      owner: profile,
+      matchesFn: matchesPharmacy,
+      isDemo,
+      demoFallback: INITIAL_INVENTORY,
+      stampFields: stamp,
+      seedId: `ph_inv_${scopeKey}`,
+    }),
+    expiryRecords: loadScopedSlice({
+      storageKey: 'inocare_pharmacy_expiry',
+      owner: profile,
+      matchesFn: matchesPharmacy,
+      isDemo,
+      demoFallback: INITIAL_EXPIRY_RECORDS,
+      stampFields: stamp,
+      seedId: `ph_exp_${scopeKey}`,
+    }),
+    orders: loadScopedSlice({
+      storageKey: 'inocare_pharmacy_orders',
+      owner: profile,
+      matchesFn: matchesPharmacy,
+      isDemo,
+      demoFallback: INITIAL_ORDERS,
+      stampFields: stamp,
+      seedId: `ph_ord_${scopeKey}`,
+    }),
+    prescriptions: loadScopedSlice({
+      storageKey: 'inocare_pharmacy_prescriptions',
+      owner: profile,
+      matchesFn: matchesPharmacy,
+      isDemo,
+      demoFallback: INITIAL_PRESCRIPTIONS,
+      stampFields: stamp,
+      seedId: `ph_rx_${scopeKey}`,
+    }),
+    bills: loadScopedSlice({
+      storageKey: 'inocare_pharmacy_bills',
+      owner: profile,
+      matchesFn: matchesPharmacy,
+      isDemo,
+      demoFallback: INITIAL_BILLS,
+      stampFields: stamp,
+      seedId: `ph_bill_${scopeKey}`,
+    }),
+    deliveries: loadScopedSlice({
+      storageKey: 'inocare_pharmacy_deliveries',
+      owner: profile,
+      matchesFn: matchesPharmacy,
+      isDemo,
+      demoFallback: INITIAL_DELIVERIES,
+      stampFields: stamp,
+      seedId: `ph_del_${scopeKey}`,
+    }),
+  };
+};
+
 export const PharmacyProvider = ({ children }) => {
   const { user } = useAuth();
+  const isPharmacyAuthenticated = Boolean(
+    user && (user.role === 'pharmacy' || user.role === 'pharmacy_admin')
+  );
 
-  // 1. Pharmacy Profile
-  const [pharmacyProfile, setPharmacyProfile] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_pharmacy_profile');
-      return saved ? JSON.parse(saved) : DEFAULT_PHARMACY_PROFILE;
-    } catch {
-      return DEFAULT_PHARMACY_PROFILE;
-    }
-  });
+  // 1. Pharmacy Profile (strictly derived from active pharmacy user)
+  const [pharmacyProfile, setPharmacyProfile] = useState(() =>
+    buildPharmacyProfileFromUser(user)
+  );
 
-  // Sync profile from currently authenticated pharmacy user
   useEffect(() => {
-    try {
-      if (user?.role === 'pharmacy' || user?.role === 'pharmacy_admin') {
-        let matched = null;
-        try {
-          const pharmaRaw = localStorage.getItem('inocare_admin_pharmacies');
-          if (pharmaRaw) {
-            const pharmaList = JSON.parse(pharmaRaw);
-            matched = pharmaList.find(
-              (pharmacy) =>
-                pharmacy.email?.toLowerCase() === user.email?.toLowerCase() ||
-                pharmacy.id === user.pharmacyId ||
-                pharmacy.pharmacyUserId === user.id
-            );
-          }
-        } catch {}
-
-        setPharmacyProfile((prev) => ({
-          ...prev,
-          id: matched?.id || user.pharmacyId || DEFAULT_PHARMACY_PROFILE.id,
-          name: matched?.name || user.pharmacyName || user.hospitalName || user.fullName || DEFAULT_PHARMACY_PROFILE.name,
-          pharmacyName: matched?.name || user.pharmacyName || user.hospitalName || user.fullName || DEFAULT_PHARMACY_PROFILE.pharmacyName,
-          licenseNumber: matched?.licenseNumber || matched?.pharmacistRegNo || user.registrationNumber || DEFAULT_PHARMACY_PROFILE.licenseNumber,
-          email: matched?.email || user.email || DEFAULT_PHARMACY_PROFILE.email,
-          phone: matched?.phone || user.phone || DEFAULT_PHARMACY_PROFILE.phone,
-          city: matched?.city || user.city || DEFAULT_PHARMACY_PROFILE.city,
-          address: matched?.address || user.address || DEFAULT_PHARMACY_PROFILE.address,
-          pharmacistDetails: matched?.manager || matched?.ownerName || user.fullName || DEFAULT_PHARMACY_PROFILE.pharmacistDetails,
-          isVerified: true,
-          verificationBadge: 'FDA Licensed & Active Medical Store',
-        }));
-      }
-    } catch {}
+    setPharmacyProfile(buildPharmacyProfileFromUser(user));
   }, [user]);
 
-  // 2. Medicine Formulary
-  const [medicines, setMedicines] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_pharmacy_medicines');
-      return saved ? JSON.parse(saved) : INITIAL_MEDICINES;
-    } catch {
-      return INITIAL_MEDICINES;
-    }
-  });
+  const pharmaScopeKey = useMemo(() => {
+    if (!isPharmacyAuthenticated || !pharmacyProfile) return 'guest';
+    return sanitizeScopeKey(pharmacyProfile.id || pharmacyProfile.email || 'default');
+  }, [isPharmacyAuthenticated, pharmacyProfile]);
 
-  // 3. Inventory & Batches
-  const [inventory, setInventory] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_pharmacy_inventory');
-      return saved ? JSON.parse(saved) : INITIAL_INVENTORY;
-    } catch {
-      return INITIAL_INVENTORY;
-    }
-  });
+  const pharmaStamp = useMemo(() => getPharmacyStamp(pharmacyProfile), [pharmacyProfile]);
 
-  // 4. Expiry Tracking Records
-  const [expiryRecords, setExpiryRecords] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_pharmacy_expiry');
-      return saved ? JSON.parse(saved) : INITIAL_EXPIRY_RECORDS;
-    } catch {
-      return INITIAL_EXPIRY_RECORDS;
-    }
-  });
-
-  // 5. Patient Orders
-  const [orders, setOrders] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_pharmacy_orders');
-      return saved ? JSON.parse(saved) : INITIAL_ORDERS;
-    } catch {
-      return INITIAL_ORDERS;
-    }
-  });
-
-  // 6. Prescription Verifications
-  const [prescriptions, setPrescriptions] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_pharmacy_prescriptions');
-      return saved ? JSON.parse(saved) : INITIAL_PRESCRIPTIONS;
-    } catch {
-      return INITIAL_PRESCRIPTIONS;
-    }
-  });
-
-  // 7. Bills & Invoices
-  const [bills, setBills] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_pharmacy_bills');
-      return saved ? JSON.parse(saved) : INITIAL_BILLS;
-    } catch {
-      return INITIAL_BILLS;
-    }
-  });
-
-  // 8. Deliveries
-  const [deliveries, setDeliveries] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_pharmacy_deliveries');
-      return saved ? JSON.parse(saved) : INITIAL_DELIVERIES;
-    } catch {
-      return INITIAL_DELIVERIES;
-    }
-  });
-
-  // LocalStorage Persistence
-  useEffect(() => {
-    try { localStorage.setItem('inocare_pharmacy_profile', JSON.stringify(pharmacyProfile)); } catch(e){}
-  }, [pharmacyProfile]);
+  const [pharmaState, setPharmaState] = useState(() =>
+    loadAllPharmacyData(pharmacyProfile, pharmaScopeKey, isPharmacyAuthenticated)
+  );
 
   useEffect(() => {
-    try { localStorage.setItem('inocare_pharmacy_medicines', JSON.stringify(medicines)); } catch(e){}
-  }, [medicines]);
+    setPharmaState(loadAllPharmacyData(pharmacyProfile, pharmaScopeKey, isPharmacyAuthenticated));
+  }, [pharmacyProfile, pharmaScopeKey, isPharmacyAuthenticated]);
+
+  const {
+    medicines,
+    inventory,
+    expiryRecords,
+    orders,
+    prescriptions,
+    bills,
+    deliveries,
+  } = pharmaState;
+
+  const updatePharmaSlice = useCallback((sliceKey, updater) => {
+    setPharmaState((prev) => {
+      const curr = prev[sliceKey] || [];
+      const next = typeof updater === 'function' ? updater(curr) : updater;
+      return { ...prev, [sliceKey]: next };
+    });
+  }, []);
+
+  const setMedicines = useCallback((updater) => updatePharmaSlice('medicines', updater), [updatePharmaSlice]);
+  const setInventory = useCallback((updater) => updatePharmaSlice('inventory', updater), [updatePharmaSlice]);
+  const setExpiryRecords = useCallback((updater) => updatePharmaSlice('expiryRecords', updater), [updatePharmaSlice]);
+  const setOrders = useCallback((updater) => updatePharmaSlice('orders', updater), [updatePharmaSlice]);
+  const setPrescriptions = useCallback((updater) => updatePharmaSlice('prescriptions', updater), [updatePharmaSlice]);
+  const setBills = useCallback((updater) => updatePharmaSlice('bills', updater), [updatePharmaSlice]);
+  const setDeliveries = useCallback((updater) => updatePharmaSlice('deliveries', updater), [updatePharmaSlice]);
+
+  // Persist pharmacy profile per account
+  useEffect(() => {
+    if (!isPharmacyAuthenticated || !pharmacyProfile?.id) return;
+    writeStorageJsonIfChanged(`inocare_pharmacy_profile_${pharmaScopeKey}`, pharmacyProfile);
+    writeStorageJsonIfChanged('inocare_pharmacy_profile', pharmacyProfile);
+  }, [pharmacyProfile, isPharmacyAuthenticated, pharmaScopeKey]);
+
+  // Persist ONLY this pharmacy's slices when scope matches
+  useEffect(() => {
+    if (!isPharmacyAuthenticated || pharmaState.scope !== pharmaScopeKey) return;
+    mergeScopedSliceIntoStorage({ storageKey: 'inocare_pharmacy_medicines', ownSlice: medicines, owner: pharmacyProfile, matchesFn: matchesPharmacy, stampFields: pharmaStamp });
+  }, [medicines, isPharmacyAuthenticated, pharmaState.scope, pharmaScopeKey, pharmacyProfile, pharmaStamp]);
 
   useEffect(() => {
-    try { localStorage.setItem('inocare_pharmacy_inventory', JSON.stringify(inventory)); } catch(e){}
-  }, [inventory]);
+    if (!isPharmacyAuthenticated || pharmaState.scope !== pharmaScopeKey) return;
+    mergeScopedSliceIntoStorage({ storageKey: 'inocare_pharmacy_inventory', ownSlice: inventory, owner: pharmacyProfile, matchesFn: matchesPharmacy, stampFields: pharmaStamp });
+  }, [inventory, isPharmacyAuthenticated, pharmaState.scope, pharmaScopeKey, pharmacyProfile, pharmaStamp]);
 
   useEffect(() => {
-    try { localStorage.setItem('inocare_pharmacy_expiry', JSON.stringify(expiryRecords)); } catch(e){}
-  }, [expiryRecords]);
+    if (!isPharmacyAuthenticated || pharmaState.scope !== pharmaScopeKey) return;
+    mergeScopedSliceIntoStorage({ storageKey: 'inocare_pharmacy_expiry', ownSlice: expiryRecords, owner: pharmacyProfile, matchesFn: matchesPharmacy, stampFields: pharmaStamp });
+  }, [expiryRecords, isPharmacyAuthenticated, pharmaState.scope, pharmaScopeKey, pharmacyProfile, pharmaStamp]);
 
   useEffect(() => {
-    try { localStorage.setItem('inocare_pharmacy_orders', JSON.stringify(orders)); } catch(e){}
-  }, [orders]);
+    if (!isPharmacyAuthenticated || pharmaState.scope !== pharmaScopeKey) return;
+    mergeScopedSliceIntoStorage({ storageKey: 'inocare_pharmacy_orders', ownSlice: orders, owner: pharmacyProfile, matchesFn: matchesPharmacy, stampFields: pharmaStamp });
+  }, [orders, isPharmacyAuthenticated, pharmaState.scope, pharmaScopeKey, pharmacyProfile, pharmaStamp]);
 
   useEffect(() => {
-    try { localStorage.setItem('inocare_pharmacy_prescriptions', JSON.stringify(prescriptions)); } catch(e){}
-  }, [prescriptions]);
+    if (!isPharmacyAuthenticated || pharmaState.scope !== pharmaScopeKey) return;
+    mergeScopedSliceIntoStorage({ storageKey: 'inocare_pharmacy_prescriptions', ownSlice: prescriptions, owner: pharmacyProfile, matchesFn: matchesPharmacy, stampFields: pharmaStamp });
+  }, [prescriptions, isPharmacyAuthenticated, pharmaState.scope, pharmaScopeKey, pharmacyProfile, pharmaStamp]);
 
   useEffect(() => {
-    try { localStorage.setItem('inocare_pharmacy_bills', JSON.stringify(bills)); } catch(e){}
-  }, [bills]);
+    if (!isPharmacyAuthenticated || pharmaState.scope !== pharmaScopeKey) return;
+    mergeScopedSliceIntoStorage({ storageKey: 'inocare_pharmacy_bills', ownSlice: bills, owner: pharmacyProfile, matchesFn: matchesPharmacy, stampFields: pharmaStamp });
+  }, [bills, isPharmacyAuthenticated, pharmaState.scope, pharmaScopeKey, pharmacyProfile, pharmaStamp]);
 
   useEffect(() => {
-    try { localStorage.setItem('inocare_pharmacy_deliveries', JSON.stringify(deliveries)); } catch(e){}
-  }, [deliveries]);
+    if (!isPharmacyAuthenticated || pharmaState.scope !== pharmaScopeKey) return;
+    mergeScopedSliceIntoStorage({ storageKey: 'inocare_pharmacy_deliveries', ownSlice: deliveries, owner: pharmacyProfile, matchesFn: matchesPharmacy, stampFields: pharmaStamp });
+  }, [deliveries, isPharmacyAuthenticated, pharmaState.scope, pharmaScopeKey, pharmacyProfile, pharmaStamp]);
 
-  // Cross-portal sync listeners (Patient Dashboard -> Pharmacy Portal -> Admin)
+  // Cross-portal sync listeners (scoped strictly to current pharmacy)
   useEffect(() => {
+    if (!isPharmacyAuthenticated || !pharmacyProfile) return;
+
     const syncOrdersFromStorage = () => {
       try {
-        const saved = localStorage.getItem('inocare_pharmacy_orders');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed)) {
-            setOrders((prev) => (JSON.stringify(prev) === saved ? prev : parsed));
-          }
-        }
+        const fresh = loadScopedSlice({
+          storageKey: 'inocare_pharmacy_orders',
+          owner: pharmacyProfile,
+          matchesFn: matchesPharmacy,
+          isDemo: false,
+          stampFields: pharmaStamp,
+        });
+        setOrders((prev) => (JSON.stringify(prev) === JSON.stringify(fresh) ? prev : fresh));
       } catch {}
     };
 
     const syncPrescriptionsFromStorage = () => {
       try {
-        const saved = localStorage.getItem('inocare_pharmacy_prescriptions');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed)) {
-            setPrescriptions((prev) => (JSON.stringify(prev) === saved ? prev : parsed));
-          }
-        }
+        const fresh = loadScopedSlice({
+          storageKey: 'inocare_pharmacy_prescriptions',
+          owner: pharmacyProfile,
+          matchesFn: matchesPharmacy,
+          isDemo: false,
+          stampFields: pharmaStamp,
+        });
+        setPrescriptions((prev) => (JSON.stringify(prev) === JSON.stringify(fresh) ? prev : fresh));
       } catch {}
     };
 
@@ -210,11 +323,17 @@ export const PharmacyProvider = ({ children }) => {
       window.removeEventListener('inocare_pharmacy_orders_updated', syncOrdersFromStorage);
       window.removeEventListener('inocare_pharmacy_prescriptions_updated', syncPrescriptionsFromStorage);
     };
-  }, []);
+  }, [isPharmacyAuthenticated, pharmacyProfile, pharmaStamp, setOrders, setPrescriptions]);
 
   const persistOrdersAndSync = (nextOrders) => {
     try {
-      localStorage.setItem('inocare_pharmacy_orders', JSON.stringify(nextOrders));
+      mergeScopedSliceIntoStorage({
+        storageKey: 'inocare_pharmacy_orders',
+        ownSlice: nextOrders,
+        owner: pharmacyProfile,
+        matchesFn: matchesPharmacy,
+        stampFields: pharmaStamp,
+      });
       const adminRaw = localStorage.getItem('inocare_admin_pharmacy_orders');
       const adminList = adminRaw ? JSON.parse(adminRaw) : [];
       const orderMap = new Map();
@@ -231,7 +350,13 @@ export const PharmacyProvider = ({ children }) => {
 
   const persistPrescriptionsAndSync = (nextRx) => {
     try {
-      localStorage.setItem('inocare_pharmacy_prescriptions', JSON.stringify(nextRx));
+      mergeScopedSliceIntoStorage({
+        storageKey: 'inocare_pharmacy_prescriptions',
+        ownSlice: nextRx,
+        owner: pharmacyProfile,
+        matchesFn: matchesPharmacy,
+        stampFields: pharmaStamp,
+      });
       window.dispatchEvent(new Event('inocare_pharmacy_prescriptions_updated'));
     } catch {}
   };
@@ -293,9 +418,7 @@ export const PharmacyProvider = ({ children }) => {
     };
     const nextMeds = [newMed, ...medicines];
     setMedicines(nextMeds);
-    try {
-      localStorage.setItem('inocare_pharmacy_medicines', JSON.stringify(nextMeds));
-    } catch {}
+    mergeScopedSliceIntoStorage({ storageKey: 'inocare_pharmacy_medicines', ownSlice: nextMeds, owner: pharmacyProfile, matchesFn: matchesPharmacy, stampFields: pharmaStamp });
     syncMedicinesToAdminStorage(nextMeds);
     return newMed;
   };
@@ -322,18 +445,14 @@ export const PharmacyProvider = ({ children }) => {
       };
     });
     setMedicines(nextMeds);
-    try {
-      localStorage.setItem('inocare_pharmacy_medicines', JSON.stringify(nextMeds));
-    } catch {}
+    mergeScopedSliceIntoStorage({ storageKey: 'inocare_pharmacy_medicines', ownSlice: nextMeds, owner: pharmacyProfile, matchesFn: matchesPharmacy, stampFields: pharmaStamp });
     syncMedicinesToAdminStorage(nextMeds);
   };
 
   const deleteMedicine = (id) => {
     const nextMeds = medicines.filter((m) => m.id !== id);
     setMedicines(nextMeds);
-    try {
-      localStorage.setItem('inocare_pharmacy_medicines', JSON.stringify(nextMeds));
-    } catch {}
+    mergeScopedSliceIntoStorage({ storageKey: 'inocare_pharmacy_medicines', ownSlice: nextMeds, owner: pharmacyProfile, matchesFn: matchesPharmacy, stampFields: pharmaStamp });
     syncMedicinesToAdminStorage(nextMeds);
   };
 
@@ -341,6 +460,7 @@ export const PharmacyProvider = ({ children }) => {
   const addInventoryStock = (batchData) => {
     const newBatch = {
       ...batchData,
+      ...pharmaStamp,
       id: `BAT-2026-${Math.floor(100 + Math.random() * 900)}`,
       lastUpdated: new Date().toISOString().split('T')[0],
       purchaseQuantity: Number(batchData.purchaseQuantity),
@@ -350,7 +470,6 @@ export const PharmacyProvider = ({ children }) => {
     };
     setInventory((prev) => [newBatch, ...prev]);
 
-    // Also update overall medicine stock
     setMedicines((prev) =>
       prev.map((m) =>
         m.name.toLowerCase() === batchData.medicineName.toLowerCase()
@@ -359,11 +478,11 @@ export const PharmacyProvider = ({ children }) => {
       )
     );
 
-    // Also register in expiry tracking
     if (batchData.expiryDate) {
       setExpiryRecords((prev) => [
         {
           id: `EXP-${Math.floor(100 + Math.random() * 900)}`,
+          ...pharmaStamp,
           medicineName: batchData.medicineName,
           batchNumber: batchData.batchNumber,
           mfgDate: batchData.mfgDate || '2025-01',
@@ -389,29 +508,165 @@ export const PharmacyProvider = ({ children }) => {
     );
   };
 
+  // Patient Identity Resolution & Patient Dashboard Notification Sync
+  const resolveOrderPatientIdentity = useCallback((ord) => {
+    if (!ord) return {};
+    let targetUid = ord.patientUid || ord.uid || ord.userId || '';
+    let patientId = ord.patientId || '';
+    let patientEmail = (ord.patientEmail || ord.email || '').trim();
+    let patientName = (ord.patientName || '').trim();
+
+    const normEmail = patientEmail.toLowerCase();
+    const rawPatId = String(patientId || '').trim();
+    const normPatId = rawPatId.toLowerCase();
+    const isGenericPatId = !normPatId || normPatId === 'ino-patient' || normPatId === 'walk-in';
+    const normName = patientName.toLowerCase();
+
+    const pools = [
+      ...readStorageArraySafe('inocare_registered_users'),
+      ...readStorageArraySafe('inocare_admin_patients'),
+      ...readStorageArraySafe('inocare_appointments'),
+      ...readStorageArraySafe('inocare_hosp_patients'),
+    ];
+
+    for (const rec of pools) {
+      if (!rec || typeof rec !== 'object') continue;
+      const recEmail = String(rec.patientEmail || rec.email || '').trim().toLowerCase();
+      const recPatId = String(rec.patientId || rec.id || '').trim().toLowerCase();
+      const isMatch =
+        (!isGenericPatId && recPatId && recPatId === normPatId) ||
+        (normEmail && recEmail && recEmail === normEmail);
+      if (!isMatch) continue;
+      if (!targetUid) targetUid = rec.patientUid || rec.uid || rec.userId || '';
+      if (isGenericPatId && rec.patientId) patientId = rec.patientId;
+      if (!patientEmail) patientEmail = rec.patientEmail || rec.email || '';
+      if (!patientName) patientName = rec.patientName || rec.fullName || rec.name || '';
+      if (targetUid && patientEmail) break;
+    }
+
+    if ((!targetUid || !patientEmail) && normName) {
+      for (const rec of pools) {
+        if (!rec || typeof rec !== 'object') continue;
+        const recName = String(rec.patientName || rec.fullName || rec.name || '').trim().toLowerCase();
+        if (!recName || recName !== normName) continue;
+        if (!targetUid) targetUid = rec.patientUid || rec.uid || rec.userId || '';
+        if (isGenericPatId && rec.patientId) patientId = rec.patientId;
+        if (!patientEmail) patientEmail = rec.patientEmail || rec.email || '';
+        if (targetUid && patientEmail) break;
+      }
+    }
+
+    return { targetUid, patientId, patientEmail, patientName };
+  }, []);
+
+  const sendPatientOrderNotification = useCallback(
+    (ord, statusType = 'Confirmed', extra = {}) => {
+      if (!ord) return null;
+      const { targetUid, patientId, patientEmail, patientName } = resolveOrderPatientIdentity(ord);
+      const pharmaName = ord.pharmacyName || pharmacyProfile?.name || 'INOCARE Pharmacy';
+      const orderId = ord.id || ord.orderNumber || 'Order';
+      const medCount = Array.isArray(ord.medicines) ? ord.medicines.length : 0;
+
+      let title = `Prescription Order Confirmed (${orderId})`;
+      let description = `${pharmaName} has confirmed your prescription order (${medCount} item${medCount === 1 ? '' : 's'}) and sent the update to your dashboard.`;
+
+      if (statusType === 'Verified') {
+        title = `Prescription Verified by Pharmacy (${orderId})`;
+        description = `${pharmaName} verified your prescription for order ${orderId} and is preparing your medicines.`;
+      } else if (statusType === 'Processing') {
+        title = `Order Being Prepared (${orderId})`;
+        description = `${pharmaName} generated your invoice and is packing your medicines${extra.netPayable ? ` (Total: ₹${extra.netPayable})` : ''}.`;
+      } else if (statusType === 'Ready for Delivery') {
+        title = `Order Ready for Dispatch (${orderId})`;
+        description = `Your medicines from ${pharmaName} are packed and ready for delivery.`;
+      } else if (statusType === 'Out for Delivery') {
+        title = `Order Out for Delivery (${orderId})`;
+        description = `Your medicines from ${pharmaName} are out for delivery${ord.deliveryPerson ? ` with ${ord.deliveryPerson}` : ''}.`;
+      } else if (statusType === 'Delivered') {
+        title = `Order Delivered (${orderId})`;
+        description = `Your prescription order ${orderId} from ${pharmaName} has been delivered.`;
+      } else if (statusType === 'Cancelled') {
+        title = `Order Cancelled by Pharmacy (${orderId})`;
+        description = `Your prescription order ${orderId} at ${pharmaName} was cancelled${extra.reason ? `: ${extra.reason}` : '.'}`;
+      }
+
+      const statusSlug = String(statusType || 'update').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      const notifId = `notif-pharma-${statusSlug}-${orderId}`;
+
+      const newNotif = {
+        id: notifId,
+        _docId: notifId,
+        ...(targetUid ? { uid: targetUid, patientUid: targetUid, userId: targetUid } : {}),
+        ...(patientId ? { patientId } : {}),
+        ...(patientEmail ? { patientEmail } : {}),
+        ...(patientName ? { patientName } : {}),
+        orderId,
+        pharmacyId: ord.pharmacyId || pharmacyProfile?.id || '',
+        pharmacyName: pharmaName,
+        title,
+        description,
+        message: description,
+        time: 'Just now',
+        createdAt: new Date().toISOString(),
+        type: 'pharmacy',
+        link: '/dashboard/prescriptions',
+        tab: 'orders',
+        read: false,
+      };
+
+      try {
+        const existing = readStorageArraySafe('inocare_notifications');
+        const nextList = [newNotif, ...existing.filter((n) => n && n.id !== notifId)];
+        localStorage.setItem('inocare_notifications', JSON.stringify(nextList));
+        window.dispatchEvent(new Event('inocare_notifications_updated'));
+      } catch {}
+
+      if (targetUid) {
+        savePatientNotificationToFirestore(newNotif).catch((err) => {
+          console.warn('Could not write pharmacy patient notification to Firestore:', err?.message || err);
+        });
+      }
+
+      return newNotif;
+    },
+    [pharmacyProfile, resolveOrderPatientIdentity]
+  );
+
   // Actions: Order Processing (9 Stages)
-  const updateOrderStatus = (orderId, newStatus, deliveryPerson) => {
+  const updateOrderStatus = (orderId, newStatus, deliveryPerson, extra = {}) => {
+    const sentAt = new Date().toISOString();
+    let updatedOrder = null;
     const nextOrders = orders.map((o) => {
       if (o.id === orderId) {
-        return {
+        const resolved = resolveOrderPatientIdentity(o);
+        updatedOrder = {
           ...o,
+          ...(resolved.targetUid && !o.uid ? { uid: resolved.targetUid, patientUid: resolved.targetUid } : {}),
+          ...(resolved.patientEmail && !o.patientEmail ? { patientEmail: resolved.patientEmail } : {}),
           status: newStatus,
           deliveryPerson: deliveryPerson || o.deliveryPerson,
+          sentToPatientDashboard: true,
+          patientNotifiedAt: sentAt,
         };
+        return updatedOrder;
       }
       return o;
     });
     setOrders(nextOrders);
     persistOrdersAndSync(nextOrders);
 
-    // If moved to Ready for Delivery, ensure in deliveries list
+    if (updatedOrder) {
+      sendPatientOrderNotification(updatedOrder, newStatus, extra);
+    }
+
     if (newStatus === 'Ready for Delivery' || newStatus === 'Out for Delivery') {
-      const ord = orders.find((o) => o.id === orderId);
+      const ord = updatedOrder || orders.find((o) => o.id === orderId);
       if (ord) {
         const existingDel = deliveries.find((d) => d.orderId === orderId);
         if (!existingDel) {
           const newDel = {
             id: `DEL-${Math.floor(200 + Math.random() * 800)}`,
+            ...pharmaStamp,
             orderId,
             patientName: ord.patientName,
             contact: ord.contact,
@@ -421,7 +676,7 @@ export const PharmacyProvider = ({ children }) => {
             dispatchTime: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
             status: newStatus === 'Out for Delivery' ? 'Out for Delivery' : 'Ready for Delivery',
             estimatedTime: 'Within 30-45 mins',
-            trackingNotes: 'Dispatched from Sanjivani 24x7 Medico pharmacy counter.',
+            trackingNotes: `Dispatched from ${pharmacyProfile.name || 'pharmacy'} counter.`,
           };
           setDeliveries((prev) => [newDel, ...prev]);
         } else {
@@ -431,18 +686,45 @@ export const PharmacyProvider = ({ children }) => {
         }
       }
     }
+
+    return updatedOrder;
   };
 
   const confirmOrder = (orderId) => {
-    updateOrderStatus(orderId, 'Confirmed');
+    return updateOrderStatus(orderId, 'Confirmed');
+  };
+
+  const sendOrderConfirmationToPatient = (orderId) => {
+    const targetOrder = orders.find((o) => o.id === orderId);
+    if (!targetOrder) return null;
+    const targetStatus =
+      targetOrder.status === 'New Order' || targetOrder.status === 'Pending Verification'
+        ? 'Confirmed'
+        : targetOrder.status;
+    return updateOrderStatus(orderId, targetStatus);
   };
 
   const cancelOrder = (orderId, reason = 'Out of stock or invalid prescription') => {
-    const nextOrders = orders.map((o) =>
-      o.id === orderId ? { ...o, status: 'Cancelled', cancelReason: reason } : o
-    );
+    const sentAt = new Date().toISOString();
+    let cancelledOrder = null;
+    const nextOrders = orders.map((o) => {
+      if (o.id === orderId) {
+        cancelledOrder = {
+          ...o,
+          status: 'Cancelled',
+          cancelReason: reason,
+          sentToPatientDashboard: true,
+          patientNotifiedAt: sentAt,
+        };
+        return cancelledOrder;
+      }
+      return o;
+    });
     setOrders(nextOrders);
     persistOrdersAndSync(nextOrders);
+    if (cancelledOrder) {
+      sendPatientOrderNotification(cancelledOrder, 'Cancelled', { reason });
+    }
   };
 
   // Actions: Prescription Verification
@@ -461,21 +743,31 @@ export const PharmacyProvider = ({ children }) => {
     setPrescriptions(nextPrescriptions);
     persistPrescriptionsAndSync(nextPrescriptions);
 
-    // Also update matching order
     const pRecord = prescriptions.find((p) => p.id === id);
     if (pRecord && pRecord.orderId) {
-      const nextOrders = orders.map((o) =>
-        o.id === pRecord.orderId
-          ? {
-              ...o,
-              prescriptionVerified: newStatus === 'Verified',
-              status: newStatus === 'Verified' ? 'Verified' : newStatus === 'Rejected' ? 'Cancelled' : 'Pending Verification',
-              ...(newStatus === 'Rejected' && pharmacistNotes ? { cancelReason: pharmacistNotes } : {}),
-            }
-          : o
-      );
+      const sentAt = new Date().toISOString();
+      let updatedOrder = null;
+      const mappedStatus =
+        newStatus === 'Verified' ? 'Verified' : newStatus === 'Rejected' ? 'Cancelled' : 'Pending Verification';
+      const nextOrders = orders.map((o) => {
+        if (o.id === pRecord.orderId) {
+          updatedOrder = {
+            ...o,
+            prescriptionVerified: newStatus === 'Verified',
+            status: mappedStatus,
+            sentToPatientDashboard: true,
+            patientNotifiedAt: sentAt,
+            ...(newStatus === 'Rejected' && pharmacistNotes ? { cancelReason: pharmacistNotes } : {}),
+          };
+          return updatedOrder;
+        }
+        return o;
+      });
       setOrders(nextOrders);
       persistOrdersAndSync(nextOrders);
+      if (updatedOrder) {
+        sendPatientOrderNotification(updatedOrder, mappedStatus, { reason: pharmacistNotes });
+      }
     }
   };
 
@@ -488,6 +780,7 @@ export const PharmacyProvider = ({ children }) => {
 
     const newBill = {
       ...billData,
+      ...pharmaStamp,
       id: newBillId,
       billDate: formattedDate,
       receiptNo: newReceiptNo,
@@ -496,7 +789,6 @@ export const PharmacyProvider = ({ children }) => {
 
     setBills((prev) => [newBill, ...prev]);
 
-    // Automatically deduct quantity from medicine inventory
     if (billData.items && billData.items.length > 0) {
       billData.items.forEach((item) => {
         setMedicines((prev) =>
@@ -521,15 +813,27 @@ export const PharmacyProvider = ({ children }) => {
       });
     }
 
-    // Update order payment status and progress to Processing/Ready for Delivery
     if (billData.orderId) {
-      const nextOrders = orders.map((o) =>
-        o.id === billData.orderId
-          ? { ...o, paymentStatus: 'Paid', status: 'Processing' }
-          : o
-      );
+      let billedOrder = null;
+      const nextOrders = orders.map((o) => {
+        if (o.id === billData.orderId) {
+          billedOrder = {
+            ...o,
+            paymentStatus: 'Paid',
+            status: 'Processing',
+            totalAmount: Number(billData.netPayable ?? o.totalAmount ?? 0),
+            sentToPatientDashboard: true,
+            patientNotifiedAt: now.toISOString(),
+          };
+          return billedOrder;
+        }
+        return o;
+      });
       setOrders(nextOrders);
       persistOrdersAndSync(nextOrders);
+      if (billedOrder) {
+        sendPatientOrderNotification(billedOrder, 'Processing', { netPayable: billData.netPayable });
+      }
     }
 
     return newBill;
@@ -555,7 +859,6 @@ export const PharmacyProvider = ({ children }) => {
       prev.map((d) => (d.id === deliveryId ? { ...d, status: newStatus } : d))
     );
 
-    // If delivered, update matching order
     const del = deliveries.find((d) => d.id === deliveryId);
     if (del && del.orderId) {
       const nextOrders = orders.map((o) => (o.id === del.orderId ? { ...o, status: newStatus } : o));
@@ -595,6 +898,7 @@ export const PharmacyProvider = ({ children }) => {
         ORDER_STAGES,
         updateOrderStatus,
         confirmOrder,
+        sendOrderConfirmationToPatient,
         cancelOrder,
         prescriptions,
         verifyPrescription,

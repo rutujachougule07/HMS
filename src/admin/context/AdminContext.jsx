@@ -1,6 +1,16 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
-import { signInWithEmailAndPassword, signOut } from 'firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  signOut,
+} from 'firebase/auth';
 import { auth } from '../../firebase';
+import {
+  saveAdminProfileToFirestore,
+  hydrateAuthenticatedFromFirestore,
+  purgeAllFirestoreDashboardData,
+} from '../../services/firestoreSync';
+import { runDummyDataPurge } from '../../utils/cleanDummyData';
 import { DOCTORS, SERVICES, INITIAL_APPOINTMENTS, INITIAL_PAYMENTS } from '../../data/mockData';
 import {
   INITIAL_ADMIN_ROLES,
@@ -201,6 +211,16 @@ export const AdminProvider = ({ children }) => {
     }
   });
 
+  const formatDatePart = (val, fallback = '2024-03-12') => {
+    if (!val) return fallback;
+    if (typeof val === 'string') return val.split('T')[0];
+    if (typeof val?.toDate === 'function') return val.toDate().toISOString().split('T')[0];
+    if (typeof val?.seconds === 'number') return new Date(val.seconds * 1000).toISOString().split('T')[0];
+    if (val instanceof Date && !Number.isNaN(val.getTime())) return val.toISOString().split('T')[0];
+    if (typeof val === 'number') return new Date(val).toISOString().split('T')[0];
+    return fallback;
+  };
+
   const normalizePatient = (p) => ({
     ...p,
     name: p.fullName || p.name,
@@ -208,7 +228,7 @@ export const AdminProvider = ({ children }) => {
     status: p.status || 'Active',
     verificationStatus: p.verificationStatus || (p.status === 'Pending Verification' ? 'Pending Verification' : 'Verified'),
     registrationChannel: p.registrationChannel || 'Web Portal Self-Registration',
-    registeredDate: p.registeredDate || p.joinedDate || (p.createdAt ? p.createdAt.split('T')[0] : '2024-03-12'),
+    registeredDate: p.registeredDate || p.joinedDate || formatDatePart(p.createdAt, '2024-03-12'),
     lastLogin: p.lastLogin || 'Today, 09:30 AM',
     loginDevice: p.loginDevice || 'Chrome (Windows 11)',
     ipAddress: p.ipAddress || '192.168.1.102',
@@ -586,9 +606,9 @@ export const AdminProvider = ({ children }) => {
   const [medicineCategories, setMedicineCategories] = useState(() => {
     try {
       const saved = localStorage.getItem('inocare_admin_medicine_categories');
-      return saved ? JSON.parse(saved) : INITIAL_MEDICINE_CATEGORIES;
+      return saved ? JSON.parse(saved) : [];
     } catch {
-      return INITIAL_MEDICINE_CATEGORIES;
+      return [];
     }
   });
 
@@ -739,11 +759,11 @@ export const AdminProvider = ({ children }) => {
       const saved = localStorage.getItem('inocare_admin_cms_categories');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length >= 5) return parsed;
+        if (Array.isArray(parsed)) return parsed;
       }
-      return INITIAL_CMS_CATEGORIES;
+      return [];
     } catch {
-      return INITIAL_CMS_CATEGORIES;
+      return [];
     }
   });
 
@@ -752,11 +772,11 @@ export const AdminProvider = ({ children }) => {
       const saved = localStorage.getItem('inocare_admin_cms_articles') || localStorage.getItem('inocare_admin_cms');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length >= 5 && parsed[0]?.slug) return parsed;
+        if (Array.isArray(parsed)) return parsed;
       }
-      return INITIAL_CMS_ARTICLES;
+      return [];
     } catch {
-      return INITIAL_CMS_ARTICLES;
+      return [];
     }
   });
 
@@ -765,11 +785,11 @@ export const AdminProvider = ({ children }) => {
       const saved = localStorage.getItem('inocare_admin_cms_blogs');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length >= 4) return parsed;
+        if (Array.isArray(parsed)) return parsed;
       }
-      return INITIAL_CMS_BLOGS;
+      return [];
     } catch {
-      return INITIAL_CMS_BLOGS;
+      return [];
     }
   });
 
@@ -778,11 +798,11 @@ export const AdminProvider = ({ children }) => {
       const saved = localStorage.getItem('inocare_admin_cms_diseases');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length >= 5) return parsed;
+        if (Array.isArray(parsed)) return parsed;
       }
-      return INITIAL_CMS_DISEASES;
+      return [];
     } catch {
-      return INITIAL_CMS_DISEASES;
+      return [];
     }
   });
 
@@ -791,11 +811,11 @@ export const AdminProvider = ({ children }) => {
       const saved = localStorage.getItem('inocare_admin_cms_treatments');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length >= 4) return parsed;
+        if (Array.isArray(parsed)) return parsed;
       }
-      return INITIAL_CMS_TREATMENTS;
+      return [];
     } catch {
-      return INITIAL_CMS_TREATMENTS;
+      return [];
     }
   });
 
@@ -804,11 +824,11 @@ export const AdminProvider = ({ children }) => {
       const saved = localStorage.getItem('inocare_admin_cms_videos');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length >= 4) return parsed;
+        if (Array.isArray(parsed)) return parsed;
       }
-      return INITIAL_CMS_VIDEOS;
+      return [];
     } catch {
-      return INITIAL_CMS_VIDEOS;
+      return [];
     }
   });
 
@@ -817,11 +837,11 @@ export const AdminProvider = ({ children }) => {
       const saved = localStorage.getItem('inocare_admin_cms_media');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length >= 4) return parsed;
+        if (Array.isArray(parsed)) return parsed;
       }
-      return INITIAL_CMS_MEDIA;
+      return [];
     } catch {
-      return INITIAL_CMS_MEDIA;
+      return [];
     }
   });
 
@@ -1541,6 +1561,29 @@ export const AdminProvider = ({ children }) => {
       } else {
         authenticatedAdmin = matched;
       }
+
+      // Establish Firebase Auth session for matched local admin so Cloud Firestore rules allow writes
+      if (authenticatedAdmin?.email?.includes('@') && auth.currentUser?.email?.toLowerCase() !== authenticatedAdmin.email.toLowerCase()) {
+        try {
+          const credential = await signInWithEmailAndPassword(auth, authenticatedAdmin.email.trim().toLowerCase(), password);
+          authenticatedAdmin = {
+            ...authenticatedAdmin,
+            uid: credential.user.uid,
+            isFirebaseAuth: true,
+          };
+        } catch (fbErr) {
+          if (fbErr?.code === 'auth/user-not-found' || fbErr?.code === 'auth/invalid-credential') {
+            try {
+              const created = await createUserWithEmailAndPassword(auth, authenticatedAdmin.email.trim().toLowerCase(), password);
+              authenticatedAdmin = {
+                ...authenticatedAdmin,
+                uid: created.user.uid,
+                isFirebaseAuth: true,
+              };
+            } catch {}
+          }
+        }
+      }
     } else if (isSuperAdminLogin && cleanIdentifier.includes('@')) {
       try {
         const credential = await signInWithEmailAndPassword(auth, cleanIdentifier, password);
@@ -1562,6 +1605,10 @@ export const AdminProvider = ({ children }) => {
       sessionStorage.setItem('inocare_admin_user', JSON.stringify(loggedAdmin));
       sessionStorage.setItem('inocare_admin_token', 'admin_token_' + loggedAdmin.id);
     } catch {}
+    if (auth.currentUser) {
+      saveAdminProfileToFirestore(loggedAdmin, auth.currentUser.uid).catch(() => {});
+      hydrateAuthenticatedFromFirestore(auth.currentUser).catch(() => {});
+    }
     addAuditLog('Admin Logged In', `Session initialized for ${loggedAdmin.email}`);
     return loggedAdmin;
   };
@@ -3531,6 +3578,50 @@ export const AdminProvider = ({ children }) => {
     addAuditLog('Deleted Medical Service', srv ? srv.name : serviceId);
   };
 
+  const resetAdminStatesToEmpty = () => {
+    setAdmins((prev) => {
+      const rootOnly = prev.filter(isRootSuperAdmin);
+      return rootOnly.length > 0 ? rootOnly : [INITIAL_ADMINS[0]];
+    });
+    setHospitals([]);
+    setAdmissions([]);
+    setHospitalStaff([]);
+    setPatients([]);
+    setDoctors([]);
+    setLabs([]);
+    setLabTests([]);
+    setPharmacies([]);
+    setMedicines([]);
+    setMedicineCategories([]);
+    setPharmacyOrders([]);
+    setAppointments([]);
+    setPayments([]);
+    setEmergencies([]);
+    setAmbulances([]);
+    setCmsCategories([]);
+    setCmsArticles([]);
+    setCmsBlogs([]);
+    setCmsDiseases([]);
+    setCmsTreatments([]);
+    setCmsVideos([]);
+    setCmsMedia([]);
+    setSystemNotifications([]);
+    setAuditLogs([]);
+    setInquiries([]);
+  };
+
+  useEffect(() => {
+    const handlePurge = () => resetAdminStatesToEmpty();
+    window.addEventListener('inocare_admin_data_purged', handlePurge);
+    return () => window.removeEventListener('inocare_admin_data_purged', handlePurge);
+  }, []);
+
+  const clearAllAdminData = async () => {
+    resetAdminStatesToEmpty();
+    runDummyDataPurge(true);
+    await purgeAllFirestoreDashboardData();
+  };
+
   return (
     <AdminContext.Provider
       value={{
@@ -3539,6 +3630,7 @@ export const AdminProvider = ({ children }) => {
         adminLogin,
         adminLogout,
         hasPermission,
+        clearAllAdminData,
 
         // Data Stores
         roles,

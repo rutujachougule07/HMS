@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useDoctor } from '../context/DoctorContext';
 import { useLanguage } from '../../context/LanguageContext';
 import {
@@ -16,6 +16,8 @@ export default function DoctorSettings() {
   const { currentDoctor, updateDoctorProfile } = useDoctor();
   const { lang } = useLanguage();
 
+  const settingsKey = `inocare_doctor_settings_${currentDoctor?.id || 'default'}`;
+
   const [fee, setFee] = useState(currentDoctor?.fee || '$100.00');
   const [autoApprove, setAutoApprove] = useState(false);
   const [bufferTime, setBufferTime] = useState('5');
@@ -24,9 +26,36 @@ export default function DoctorSettings() {
   const [emailDigest, setEmailDigest] = useState(true);
   const [savedSuccess, setSavedSuccess] = useState(false);
 
+  useEffect(() => {
+    if (currentDoctor?.fee) setFee(currentDoctor.fee);
+    try {
+      const saved = localStorage.getItem(settingsKey);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed.autoApprove !== undefined) setAutoApprove(Boolean(parsed.autoApprove));
+        if (parsed.bufferTime !== undefined) setBufferTime(String(parsed.bufferTime));
+        if (parsed.smsAlerts !== undefined) setSmsAlerts(Boolean(parsed.smsAlerts));
+        if (parsed.whatsappAlerts !== undefined) setWhatsappAlerts(Boolean(parsed.whatsappAlerts));
+        if (parsed.emailDigest !== undefined) setEmailDigest(Boolean(parsed.emailDigest));
+      }
+    } catch {}
+  }, [currentDoctor?.id, currentDoctor?.fee, settingsKey]);
+
   const handleSave = (e) => {
     e.preventDefault();
-    updateDoctorProfile({ fee });
+    const prefs = {
+      fee,
+      autoApprove,
+      bufferTime,
+      smsAlerts,
+      whatsappAlerts,
+      emailDigest,
+      updatedAt: new Date().toISOString(),
+    };
+    try {
+      localStorage.setItem(settingsKey, JSON.stringify(prefs));
+    } catch {}
+    updateDoctorProfile({ fee, settings: prefs });
     setSavedSuccess(true);
     setTimeout(() => setSavedSuccess(false), 3000);
   };

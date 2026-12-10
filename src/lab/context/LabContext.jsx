@@ -1,6 +1,16 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
 import { setCachedPdfDataUrl, isPersistentPdfDataUrl } from '../../utils/labReportPdf';
+import { savePatientNotificationToFirestore } from '../../services/firestoreSync';
 import { useAuth } from '../../context/AuthContext';
+import {
+  isDemoLabAccount,
+  loadScopedSlice,
+  matchesLab,
+  mergeScopedSliceIntoStorage,
+  readStorageArraySafe,
+  sanitizeScopeKey,
+  writeStorageJsonIfChanged,
+} from '../../utils/accountScope';
 import {
   DEFAULT_LAB_PROFILE,
   INITIAL_TEST_CATALOG,
@@ -14,211 +24,283 @@ import {
 
 const LabContext = createContext(null);
 
+const buildLabProfileFromUser = (user) => {
+  const isLabRole = user && (user.role === 'lab' || user.role === 'lab_admin');
+  if (!isLabRole) return DEFAULT_LAB_PROFILE;
+
+  let matched = null;
+  try {
+    const labsRaw = localStorage.getItem('inocare_admin_labs');
+    if (labsRaw) {
+      const labsList = JSON.parse(labsRaw);
+      matched = (Array.isArray(labsList) ? labsList : []).find(
+        (lab) =>
+          (user.email && lab.email?.toLowerCase() === user.email.toLowerCase()) ||
+          (user.labId && lab.id === user.labId) ||
+          (user.id && lab.labUserId === user.id)
+      );
+    }
+  } catch {}
+
+  const resolvedId = matched?.id || user.labId || user.id || DEFAULT_LAB_PROFILE.id;
+  const resolvedEmail = matched?.email || user.email || DEFAULT_LAB_PROFILE.email;
+  const scopeKey = sanitizeScopeKey(resolvedId || resolvedEmail);
+
+  let savedProfile = null;
+  try {
+    const raw = localStorage.getItem(`inocare_lab_profile_${scopeKey}`);
+    if (raw) savedProfile = JSON.parse(raw);
+  } catch {}
+
+  if (savedProfile && typeof savedProfile === 'object') {
+    if (savedProfile.logo && savedProfile.logo.includes('photo-1582719478250')) {
+      savedProfile.logo = DEFAULT_LAB_PROFILE.logo;
+    }
+    return { ...DEFAULT_LAB_PROFILE, ...savedProfile };
+  }
+
+  if (isDemoLabAccount({ id: resolvedId, email: resolvedEmail })) {
+    return {
+      ...DEFAULT_LAB_PROFILE,
+      id: matched?.id || 'lab-001',
+      email: resolvedEmail,
+    };
+  }
+
+  const labDisplayName =
+    matched?.name || user.labName || user.hospitalName || user.fullName || 'Diagnostic Laboratory';
+  return {
+    ...DEFAULT_LAB_PROFILE,
+    id: resolvedId,
+    name: labDisplayName,
+    labName: labDisplayName,
+    code: matched?.code || user.code || `LAB-${String(resolvedId).slice(-4).toUpperCase()}`,
+    licenseNumber: matched?.registrationNumber || user.registrationNumber || 'NABL-PENDING',
+    email: resolvedEmail,
+    phone: matched?.phone || user.phone || '',
+    city: matched?.city || user.city || '',
+    address: matched?.address || user.address || '',
+    ownerName: matched?.ownerName || matched?.headDoctor || user.fullName || 'Lab Administrator',
+    headDoctor: matched?.ownerName || matched?.headDoctor || user.fullName || 'Lab Administrator',
+    isVerified: true,
+    verificationBadge: 'Verified & Active Diagnostic Centre',
+  };
+};
+
+const getLabStamp = (profile) => {
+  if (!profile) return {};
+  return {
+    labId: profile.id || '',
+    labName: profile.name || profile.labName || '',
+    labEmail: profile.email || '',
+  };
+};
+
+const loadAllLabData = (profile, scopeKey, isAuthenticated) => {
+  if (!isAuthenticated || !profile) {
+    return {
+      scope: scopeKey,
+      testCatalog: [],
+      bookings: [],
+      samples: [],
+      processingTests: [],
+      reports: [],
+      payments: [],
+    };
+  }
+  const isDemo = isDemoLabAccount(profile);
+  const stamp = getLabStamp(profile);
+
+  return {
+    scope: scopeKey,
+    testCatalog: loadScopedSlice({
+      storageKey: 'inocare_lab_tests',
+      owner: profile,
+      matchesFn: matchesLab,
+      isDemo,
+      demoFallback: INITIAL_TEST_CATALOG,
+      stampFields: stamp,
+      seedId: `lab_tests_${scopeKey}`,
+    }),
+    bookings: loadScopedSlice({
+      storageKey: 'inocare_lab_bookings',
+      owner: profile,
+      matchesFn: matchesLab,
+      isDemo,
+      demoFallback: INITIAL_BOOKINGS,
+      stampFields: stamp,
+      seedId: `lab_book_${scopeKey}`,
+    }),
+    samples: loadScopedSlice({
+      storageKey: 'inocare_lab_samples',
+      owner: profile,
+      matchesFn: matchesLab,
+      isDemo,
+      demoFallback: INITIAL_SAMPLES,
+      stampFields: stamp,
+      seedId: `lab_samp_${scopeKey}`,
+    }),
+    processingTests: loadScopedSlice({
+      storageKey: 'inocare_lab_processing',
+      owner: profile,
+      matchesFn: matchesLab,
+      isDemo,
+      demoFallback: INITIAL_PROCESSING_TESTS,
+      stampFields: stamp,
+      seedId: `lab_proc_${scopeKey}`,
+    }),
+    reports: loadScopedSlice({
+      storageKey: 'inocare_lab_reports',
+      owner: profile,
+      matchesFn: matchesLab,
+      isDemo,
+      demoFallback: INITIAL_REPORTS,
+      stampFields: stamp,
+      seedId: `lab_rep_${scopeKey}`,
+    }),
+    payments: loadScopedSlice({
+      storageKey: 'inocare_lab_payments',
+      owner: profile,
+      matchesFn: matchesLab,
+      isDemo,
+      demoFallback: INITIAL_PAYMENTS,
+      stampFields: stamp,
+      seedId: `lab_pay_${scopeKey}`,
+    }),
+  };
+};
+
 export const LabProvider = ({ children }) => {
   const { user } = useAuth();
+  const isLabAuthenticated = Boolean(user && (user.role === 'lab' || user.role === 'lab_admin'));
 
-  // 1. Lab Profile & Registration State
-  const [labProfile, setLabProfile] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_lab_profile');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed.logo && parsed.logo.includes('photo-1582719478250')) {
-          parsed.logo = DEFAULT_LAB_PROFILE.logo;
-        }
-        return { ...DEFAULT_LAB_PROFILE, ...parsed };
-      }
-      return DEFAULT_LAB_PROFILE;
-    } catch {
-      return DEFAULT_LAB_PROFILE;
-    }
-  });
+  // 1. Lab Profile & Registration State (strictly derived from active lab user)
+  const [labProfile, setLabProfile] = useState(() => buildLabProfileFromUser(user));
 
-  // Sync profile from currently authenticated lab user
   useEffect(() => {
-    try {
-      if (user?.role === 'lab' || user?.role === 'lab_admin') {
-        let matched = null;
-        try {
-          const labsRaw = localStorage.getItem('inocare_admin_labs');
-          if (labsRaw) {
-            const labsList = JSON.parse(labsRaw);
-            matched = labsList.find(
-              (lab) =>
-                lab.email?.toLowerCase() === user.email?.toLowerCase() ||
-                lab.id === user.labId ||
-                lab.labUserId === user.id
-            );
-          }
-        } catch {}
-
-        setLabProfile((prev) => ({
-          ...prev,
-          id: matched?.id || user.labId || DEFAULT_LAB_PROFILE.id,
-          name: matched?.name || user.labName || user.hospitalName || user.fullName || DEFAULT_LAB_PROFILE.name,
-          labName: matched?.name || user.labName || user.hospitalName || user.fullName || DEFAULT_LAB_PROFILE.labName,
-          code: matched?.code || user.code || DEFAULT_LAB_PROFILE.code,
-          licenseNumber: matched?.registrationNumber || user.registrationNumber || DEFAULT_LAB_PROFILE.licenseNumber,
-          email: matched?.email || user.email || DEFAULT_LAB_PROFILE.email,
-          phone: matched?.phone || user.phone || DEFAULT_LAB_PROFILE.phone,
-          city: matched?.city || user.city || DEFAULT_LAB_PROFILE.city,
-          address: matched?.address || user.address || DEFAULT_LAB_PROFILE.address,
-          headDoctor: matched?.ownerName || matched?.headDoctor || user.fullName || DEFAULT_LAB_PROFILE.headDoctor,
-          isVerified: true,
-          verificationBadge: 'Verified & Active Diagnostic Centre',
-        }));
-      }
-    } catch {}
+    setLabProfile(buildLabProfileFromUser(user));
   }, [user]);
 
-  // 2. Test Catalog
-  const [testCatalog, setTestCatalog] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_lab_tests');
-      return saved ? JSON.parse(saved) : INITIAL_TEST_CATALOG;
-    } catch {
-      return INITIAL_TEST_CATALOG;
-    }
-  });
+  const labScopeKey = useMemo(() => {
+    if (!isLabAuthenticated || !labProfile) return 'guest';
+    return sanitizeScopeKey(labProfile.id || labProfile.email || 'default');
+  }, [isLabAuthenticated, labProfile]);
 
-  // 3. Test Bookings
-  const [bookings, setBookings] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_lab_bookings');
-      return saved ? JSON.parse(saved) : INITIAL_BOOKINGS;
-    } catch {
-      return INITIAL_BOOKINGS;
-    }
-  });
+  const labStamp = useMemo(() => getLabStamp(labProfile), [labProfile]);
 
-  // 4. Sample Collections
-  const [samples, setSamples] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_lab_samples');
-      return saved ? JSON.parse(saved) : INITIAL_SAMPLES;
-    } catch {
-      return INITIAL_SAMPLES;
-    }
-  });
-
-  // 5. Test Processing Pipeline (6 Stages)
-  const [processingTests, setProcessingTests] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_lab_processing');
-      return saved ? JSON.parse(saved) : INITIAL_PROCESSING_TESTS;
-    } catch {
-      return INITIAL_PROCESSING_TESTS;
-    }
-  });
-
-  // 6. Reports Archive
-  const [reports, setReports] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_lab_reports');
-      return saved ? JSON.parse(saved) : INITIAL_REPORTS;
-    } catch {
-      return INITIAL_REPORTS;
-    }
-  });
-
-  // 7. Payments & Billing
-  const [payments, setPayments] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_lab_payments');
-      return saved ? JSON.parse(saved) : INITIAL_PAYMENTS;
-    } catch {
-      return INITIAL_PAYMENTS;
-    }
-  });
-
-  // Persist states to localStorage
-  useEffect(() => {
-    try {
-      localStorage.setItem('inocare_lab_profile', JSON.stringify(labProfile));
-    } catch (e) {}
-  }, [labProfile]);
+  const [labState, setLabState] = useState(() =>
+    loadAllLabData(labProfile, labScopeKey, isLabAuthenticated)
+  );
 
   useEffect(() => {
-    try {
-      localStorage.setItem('inocare_lab_tests', JSON.stringify(testCatalog));
-    } catch (e) {}
-  }, [testCatalog]);
+    setLabState(loadAllLabData(labProfile, labScopeKey, isLabAuthenticated));
+  }, [labProfile, labScopeKey, isLabAuthenticated]);
+
+  const {
+    testCatalog,
+    bookings,
+    samples,
+    processingTests,
+    reports,
+    payments,
+  } = labState;
+
+  const updateLabSlice = useCallback((sliceKey, updater) => {
+    setLabState((prev) => {
+      const curr = prev[sliceKey] || [];
+      const next = typeof updater === 'function' ? updater(curr) : updater;
+      return { ...prev, [sliceKey]: next };
+    });
+  }, []);
+
+  const setTestCatalog = useCallback((updater) => updateLabSlice('testCatalog', updater), [updateLabSlice]);
+  const setBookings = useCallback((updater) => updateLabSlice('bookings', updater), [updateLabSlice]);
+  const setSamples = useCallback((updater) => updateLabSlice('samples', updater), [updateLabSlice]);
+  const setProcessingTests = useCallback((updater) => updateLabSlice('processingTests', updater), [updateLabSlice]);
+  const setReports = useCallback((updater) => updateLabSlice('reports', updater), [updateLabSlice]);
+  const setPayments = useCallback((updater) => updateLabSlice('payments', updater), [updateLabSlice]);
+
+  // Persist labProfile per-lab
+  useEffect(() => {
+    if (!isLabAuthenticated || !labProfile?.id) return;
+    writeStorageJsonIfChanged(`inocare_lab_profile_${labScopeKey}`, labProfile);
+    writeStorageJsonIfChanged('inocare_lab_profile', labProfile);
+  }, [labProfile, isLabAuthenticated, labScopeKey]);
+
+  // Persist ONLY this lab's slices when scope matches
+  useEffect(() => {
+    if (!isLabAuthenticated || labState.scope !== labScopeKey) return;
+    mergeScopedSliceIntoStorage({ storageKey: 'inocare_lab_tests', ownSlice: testCatalog, owner: labProfile, matchesFn: matchesLab, stampFields: labStamp });
+  }, [testCatalog, isLabAuthenticated, labState.scope, labScopeKey, labProfile, labStamp]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem('inocare_lab_bookings', JSON.stringify(bookings));
-    } catch (e) {}
-  }, [bookings]);
+    if (!isLabAuthenticated || labState.scope !== labScopeKey) return;
+    mergeScopedSliceIntoStorage({ storageKey: 'inocare_lab_bookings', ownSlice: bookings, owner: labProfile, matchesFn: matchesLab, stampFields: labStamp });
+  }, [bookings, isLabAuthenticated, labState.scope, labScopeKey, labProfile, labStamp]);
 
   useEffect(() => {
+    if (!isLabAuthenticated || labState.scope !== labScopeKey) return;
+    mergeScopedSliceIntoStorage({ storageKey: 'inocare_lab_samples', ownSlice: samples, owner: labProfile, matchesFn: matchesLab, stampFields: labStamp });
+  }, [samples, isLabAuthenticated, labState.scope, labScopeKey, labProfile, labStamp]);
+
+  useEffect(() => {
+    if (!isLabAuthenticated || labState.scope !== labScopeKey) return;
+    mergeScopedSliceIntoStorage({ storageKey: 'inocare_lab_processing', ownSlice: processingTests, owner: labProfile, matchesFn: matchesLab, stampFields: labStamp });
+  }, [processingTests, isLabAuthenticated, labState.scope, labScopeKey, labProfile, labStamp]);
+
+  useEffect(() => {
+    if (!isLabAuthenticated || labState.scope !== labScopeKey) return;
+    try {
+      mergeScopedSliceIntoStorage({ storageKey: 'inocare_lab_reports', ownSlice: reports, owner: labProfile, matchesFn: matchesLab, stampFields: labStamp });
+    } catch {}
+  }, [reports, isLabAuthenticated, labState.scope, labScopeKey, labProfile, labStamp]);
+
+  useEffect(() => {
+    if (!isLabAuthenticated || labState.scope !== labScopeKey) return;
+    mergeScopedSliceIntoStorage({ storageKey: 'inocare_lab_payments', ownSlice: payments, owner: labProfile, matchesFn: matchesLab, stampFields: labStamp });
+  }, [payments, isLabAuthenticated, labState.scope, labScopeKey, labProfile, labStamp]);
+
+  // Cross-portal sync listeners (scoped strictly to current lab)
+  useEffect(() => {
+    if (!isLabAuthenticated || !labProfile) return;
+
     const syncBookingsFromStorage = () => {
       try {
-        const saved = localStorage.getItem('inocare_lab_bookings');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed)) {
-            setBookings((prev) => (JSON.stringify(prev) === saved ? prev : parsed));
-          }
-        }
+        const fresh = loadScopedSlice({
+          storageKey: 'inocare_lab_bookings',
+          owner: labProfile,
+          matchesFn: matchesLab,
+          isDemo: false,
+          stampFields: labStamp,
+        });
+        setBookings((prev) => (JSON.stringify(prev) === JSON.stringify(fresh) ? prev : fresh));
+      } catch {}
+    };
+    const syncReportsFromStorage = () => {
+      try {
+        const fresh = loadScopedSlice({
+          storageKey: 'inocare_lab_reports',
+          owner: labProfile,
+          matchesFn: matchesLab,
+          isDemo: false,
+          stampFields: labStamp,
+        });
+        setReports((prev) => (JSON.stringify(prev) === JSON.stringify(fresh) ? prev : fresh));
       } catch {}
     };
     const handleStorage = (e) => {
       if (e.key === 'inocare_lab_bookings') syncBookingsFromStorage();
-    };
-    window.addEventListener('storage', handleStorage);
-    window.addEventListener('inocare_lab_bookings_updated', syncBookingsFromStorage);
-    return () => {
-      window.removeEventListener('storage', handleStorage);
-      window.removeEventListener('inocare_lab_bookings_updated', syncBookingsFromStorage);
-    };
-  }, []);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('inocare_lab_samples', JSON.stringify(samples));
-    } catch (e) {}
-  }, [samples]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('inocare_lab_processing', JSON.stringify(processingTests));
-    } catch (e) {}
-  }, [processingTests]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('inocare_lab_reports', JSON.stringify(reports));
-    } catch (e) {}
-  }, [reports]);
-
-  useEffect(() => {
-    const syncReportsFromStorage = () => {
-      try {
-        const saved = localStorage.getItem('inocare_lab_reports');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed)) {
-            setReports((prev) => (JSON.stringify(prev) === saved ? prev : parsed));
-          }
-        }
-      } catch {}
-    };
-    const handleStorage = (e) => {
       if (e.key === 'inocare_lab_reports') syncReportsFromStorage();
     };
     window.addEventListener('storage', handleStorage);
+    window.addEventListener('inocare_lab_bookings_updated', syncBookingsFromStorage);
     window.addEventListener('inocare_lab_reports_updated', syncReportsFromStorage);
     return () => {
       window.removeEventListener('storage', handleStorage);
+      window.removeEventListener('inocare_lab_bookings_updated', syncBookingsFromStorage);
       window.removeEventListener('inocare_lab_reports_updated', syncReportsFromStorage);
     };
-  }, []);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('inocare_lab_payments', JSON.stringify(payments));
-    } catch (e) {}
-  }, [payments]);
+  }, [isLabAuthenticated, labProfile, labStamp, setBookings, setReports]);
 
   // Actions for Lab Registration & Profile
   const updateLabProfile = (updatedFields) => {
@@ -275,9 +357,7 @@ export const LabProvider = ({ children }) => {
     };
     const nextCatalog = [newTest, ...testCatalog];
     setTestCatalog(nextCatalog);
-    try {
-      localStorage.setItem('inocare_lab_tests', JSON.stringify(nextCatalog));
-    } catch {}
+    mergeScopedSliceIntoStorage({ storageKey: 'inocare_lab_tests', ownSlice: nextCatalog, owner: labProfile, matchesFn: matchesLab, stampFields: labStamp });
     syncTestsToAdminStorage(nextCatalog);
     return newTest;
   };
@@ -301,18 +381,14 @@ export const LabProvider = ({ children }) => {
         : t
     );
     setTestCatalog(nextCatalog);
-    try {
-      localStorage.setItem('inocare_lab_tests', JSON.stringify(nextCatalog));
-    } catch {}
+    mergeScopedSliceIntoStorage({ storageKey: 'inocare_lab_tests', ownSlice: nextCatalog, owner: labProfile, matchesFn: matchesLab, stampFields: labStamp });
     syncTestsToAdminStorage(nextCatalog);
   };
 
   const deleteTest = (id) => {
     const nextCatalog = testCatalog.filter((t) => t.id !== id);
     setTestCatalog(nextCatalog);
-    try {
-      localStorage.setItem('inocare_lab_tests', JSON.stringify(nextCatalog));
-    } catch {}
+    mergeScopedSliceIntoStorage({ storageKey: 'inocare_lab_tests', ownSlice: nextCatalog, owner: labProfile, matchesFn: matchesLab, stampFields: labStamp });
     syncTestsToAdminStorage(nextCatalog);
   };
 
@@ -334,37 +410,144 @@ export const LabProvider = ({ children }) => {
         : t
     );
     setTestCatalog(nextCatalog);
-    try {
-      localStorage.setItem('inocare_lab_tests', JSON.stringify(nextCatalog));
-    } catch {}
+    mergeScopedSliceIntoStorage({ storageKey: 'inocare_lab_tests', ownSlice: nextCatalog, owner: labProfile, matchesFn: matchesLab, stampFields: labStamp });
     syncTestsToAdminStorage(nextCatalog);
   };
 
   const persistAndBroadcastBookings = (nextBookings) => {
     try {
-      localStorage.setItem('inocare_lab_bookings', JSON.stringify(nextBookings));
+      mergeScopedSliceIntoStorage({
+        storageKey: 'inocare_lab_bookings',
+        ownSlice: nextBookings,
+        owner: labProfile,
+        matchesFn: matchesLab,
+        stampFields: labStamp,
+      });
       window.dispatchEvent(new Event('inocare_lab_bookings_updated'));
     } catch {}
   };
 
+  const resolveLabPatientIdentity = useCallback((record) => {
+    if (!record) return {};
+    let targetUid = record.patientUid || record.uid || record.userId || '';
+    let patientId = record.patientId || '';
+    let patientEmail = (record.patientEmail || record.email || '').trim();
+    let patientName = (record.patientName || '').trim();
+
+    const normEmail = patientEmail.toLowerCase();
+    const normPatId = String(patientId || '').trim().toLowerCase();
+
+    const pools = [
+      ...readStorageArraySafe('inocare_lab_bookings'),
+      ...readStorageArraySafe('inocare_registered_users'),
+      ...readStorageArraySafe('inocare_admin_patients'),
+    ];
+    for (const rec of pools) {
+      if (!rec || typeof rec !== 'object') continue;
+      const recEmail = String(rec.patientEmail || rec.email || '').trim().toLowerCase();
+      const recPatId = String(rec.patientId || rec.id || '').trim().toLowerCase();
+      const isMatch =
+        (record.id && rec.id === record.id) ||
+        (normPatId && recPatId && recPatId === normPatId) ||
+        (normEmail && recEmail && recEmail === normEmail);
+      if (!isMatch) continue;
+      if (!targetUid) targetUid = rec.patientUid || rec.uid || rec.userId || '';
+      if (!patientId) patientId = rec.patientId || rec.id || '';
+      if (!patientEmail) patientEmail = rec.patientEmail || rec.email || '';
+      if (!patientName) patientName = rec.patientName || rec.fullName || rec.name || '';
+      if (targetUid && patientId && patientEmail) break;
+    }
+
+    return { targetUid, patientId, patientEmail, patientName };
+  }, []);
+
+  const sendPatientLabNotification = useCallback(
+    (record, eventType = 'confirmed', extra = {}) => {
+      if (!record) return null;
+      const { targetUid, patientId, patientEmail, patientName } = resolveLabPatientIdentity(record);
+      const labDisplayName = record.labName || labProfile?.name || 'Diagnostic Laboratory';
+      const testName = record.testName || 'Diagnostic Test';
+      const dateStr = record.appointmentDate || record.bookingDate || '';
+      const timeSlot = record.timeSlot || '';
+
+      let notifId = `notif-lab-${eventType}-${record.id || Date.now()}`;
+      let title = 'Lab Test Booking Confirmed';
+      let description = `Your ${testName} booking at ${labDisplayName}${dateStr ? ` on ${dateStr}` : ''}${timeSlot ? ` (${timeSlot})` : ''} has been confirmed.`;
+
+      if (eventType === 'rejected') {
+        title = 'Lab Test Booking Cancelled';
+        description = `Your ${testName} booking at ${labDisplayName} was cancelled${extra.reason ? `: ${extra.reason}` : '.'}`;
+      } else if (eventType === 'report_published') {
+        notifId = `notif-lab-report-${record.id || Date.now()}`;
+        title = 'Diagnostic Lab Report Published';
+        description = `Your ${testName} report from ${labDisplayName} is ready to view & download.`;
+      }
+
+      const newNotif = {
+        id: notifId,
+        _docId: notifId,
+        ...(targetUid ? { uid: targetUid, patientUid: targetUid, userId: targetUid } : {}),
+        ...(patientId ? { patientId } : {}),
+        ...(patientEmail ? { patientEmail } : {}),
+        ...(patientName ? { patientName } : {}),
+        ...(record.id ? { bookingId: record.id } : {}),
+        labId: record.labId || labProfile?.id || '',
+        labName: labDisplayName,
+        title,
+        description,
+        message: description,
+        time: 'Just now',
+        createdAt: new Date().toISOString(),
+        type: 'lab',
+        link: '/dashboard/lab-reports',
+        read: false,
+      };
+
+      try {
+        const patNotifs = readStorageArraySafe('inocare_notifications');
+        const deduped = patNotifs.filter((n) => n && n.id !== notifId);
+        localStorage.setItem('inocare_notifications', JSON.stringify([newNotif, ...deduped]));
+        window.dispatchEvent(new Event('inocare_notifications_updated'));
+      } catch {}
+
+      if (targetUid) {
+        savePatientNotificationToFirestore(newNotif).catch((err) => {
+          console.warn('Could not write lab notification to Firestore:', err?.message || err);
+        });
+      }
+
+      return newNotif;
+    },
+    [labProfile, resolveLabPatientIdentity]
+  );
+
   // Actions for Test Bookings
   const confirmBooking = (id) => {
+    const targetBooking = bookings.find((b) => b.id === id);
     const nextBookings = bookings.map((b) => (b.id === id ? { ...b, bookingStatus: 'Confirmed' } : b));
     setBookings(nextBookings);
     persistAndBroadcastBookings(nextBookings);
+    if (targetBooking) {
+      sendPatientLabNotification({ ...targetBooking, bookingStatus: 'Confirmed' }, 'confirmed');
+    }
   };
 
   const rejectBooking = (id, reason = 'Slots unavailable at specified time') => {
+    const targetBooking = bookings.find((b) => b.id === id);
     const nextBookings = bookings.map((b) =>
       b.id === id ? { ...b, bookingStatus: 'Rejected', rejectionReason: reason } : b
     );
     setBookings(nextBookings);
     persistAndBroadcastBookings(nextBookings);
+    if (targetBooking) {
+      sendPatientLabNotification(targetBooking, 'rejected', { reason });
+    }
   };
 
   const addBooking = (newBookingData) => {
     const newBooking = {
       ...newBookingData,
+      ...labStamp,
       id: `BK-${Math.floor(1000 + Math.random() * 9000)}`,
       bookingDate: new Date().toISOString().split('T')[0],
       bookingStatus: 'Confirmed',
@@ -383,6 +566,7 @@ export const LabProvider = ({ children }) => {
 
     const newSample = {
       id: newSampleId,
+      ...labStamp,
       bookingId,
       patientName,
       patientId,
@@ -396,14 +580,13 @@ export const LabProvider = ({ children }) => {
 
     setSamples((prev) => [newSample, ...prev]);
 
-    // Update booking with sampleId
     setBookings((prev) =>
       prev.map((b) => (b.id === bookingId ? { ...b, sampleId: newSampleId } : b))
     );
 
-    // Initialize processing test at stage 1: "Sample Collected"
     const newProc = {
       id: `PROC-${Math.floor(100 + Math.random() * 900)}`,
+      ...labStamp,
       sampleId: newSampleId,
       bookingId,
       patientName,
@@ -439,11 +622,9 @@ export const LabProvider = ({ children }) => {
       })
     );
 
-    // If transitioned to "Report Uploaded", ensure or suggest a published report
     if (nextStage === 'Report Uploaded') {
       const proc = processingTests.find((p) => p.id === procId);
       if (proc) {
-        // Auto-create or verify in reports archive
         const existingRep = reports.find((r) => r.bookingId === proc.bookingId);
         if (!existingRep) {
           uploadReport({
@@ -475,6 +656,11 @@ export const LabProvider = ({ children }) => {
     const labDisplayName = reportData.laboratory || reportData.labName || labProfile.name;
     const doctorDisplayName = reportData.doctor || reportData.doctorTechnician || labProfile.ownerName;
 
+    // Look up matching booking so report & patient notification get exact patient uid/email
+    const matchingBooking = bookings.find(
+      (b) => (reportData.bookingId && b.id === reportData.bookingId) || (reportData.patientId && b.patientId === reportData.patientId)
+    );
+
     const rawParams = Array.isArray(reportData.parameters) && reportData.parameters.length > 0
       ? reportData.parameters
       : [{ name: 'Primary Clinical Value', value: 'Normal', unit: 'Index', normal: 'Normal / Biological Range', status: 'Normal' }];
@@ -495,12 +681,15 @@ export const LabProvider = ({ children }) => {
       code: reportData.code || newReportId,
       bookingId: reportData.bookingId,
       sampleId: reportData.sampleId || `SMP-${Date.now()}`,
-      patientName: (reportData.patientName || '').trim(),
-      patientId: (reportData.patientId || 'INO-PT-1001').trim(),
+      ...(matchingBooking?.uid ? { uid: matchingBooking.uid, patientUid: matchingBooking.uid } : {}),
+      patientName: (reportData.patientName || matchingBooking?.patientName || '').trim(),
+      patientId: (reportData.patientId || matchingBooking?.patientId || 'INO-PT-1001').trim(),
+      patientEmail: reportData.patientEmail || matchingBooking?.patientEmail || '',
       gender: reportData.gender || 'Not specified',
       age: reportData.age || '40 yrs',
       labId: reportData.labId || labProfile.id,
       labName: labDisplayName,
+      labEmail: labProfile.email || '',
       laboratory: labDisplayName,
       testName: reportData.testName,
       testCategory: reportData.testCategory || 'General Pathology',
@@ -517,8 +706,6 @@ export const LabProvider = ({ children }) => {
       parameters: normalizedParams,
     };
 
-    // If an auto-generated placeholder report (without an uploaded PDF) already exists for this booking/sample,
-    // upgrade it in-place with the uploaded file instead of leaving a duplicate empty report.
     const existingPlaceholderIdx = reportData.pdfDataUrl
       ? reports.findIndex(
           (r) =>
@@ -546,36 +733,22 @@ export const LabProvider = ({ children }) => {
     setCachedPdfDataUrl(savedReport.id, savedReport.pdfDataUrl);
     setReports(nextReports);
     try {
-      localStorage.setItem('inocare_lab_reports', JSON.stringify(nextReports));
+      mergeScopedSliceIntoStorage({ storageKey: 'inocare_lab_reports', ownSlice: nextReports, owner: labProfile, matchesFn: matchesLab, stampFields: labStamp });
     } catch {
-      // If localStorage hits quota due to older large PDFs, keep the newly published file and trim older base64 payloads
       try {
         const trimmed = nextReports.map((r, idx) =>
           idx === 0 || r.id === savedReport.id ? r : { ...r, pdfDataUrl: null }
         );
-        localStorage.setItem('inocare_lab_reports', JSON.stringify(trimmed));
+        mergeScopedSliceIntoStorage({ storageKey: 'inocare_lab_reports', ownSlice: trimmed, owner: labProfile, matchesFn: matchesLab, stampFields: labStamp });
       } catch {}
     }
     try {
       window.dispatchEvent(new Event('inocare_lab_reports_updated'));
     } catch {}
 
-    // Notify Patient Portal of published diagnostic report
-    try {
-      const patNotifs = JSON.parse(localStorage.getItem('inocare_notifications') || '[]');
-      patNotifs.unshift({
-        id: `notif-rep-${Date.now()}`,
-        title: 'Diagnostic Lab Report Published',
-        description: `Your ${newReport.testName} report from ${labDisplayName} is ready to view & download.`,
-        time: 'Just now',
-        type: 'lab',
-        read: false,
-      });
-      localStorage.setItem('inocare_notifications', JSON.stringify(patNotifs));
-      window.dispatchEvent(new Event('inocare_notifications_updated'));
-    } catch {}
+    // Notify ONLY the target Patient of published diagnostic report (local + Firestore)
+    sendPatientLabNotification(savedReport, 'report_published');
 
-    // Also update any matching processing stage to "Report Uploaded"
     if (reportData.bookingId) {
       setProcessingTests((prev) =>
         prev.map((p) =>
@@ -591,19 +764,18 @@ export const LabProvider = ({ children }) => {
     const nextReports = reports.map((r) => (r.id === id ? { ...r, ...updates } : r));
     setReports(nextReports);
     try {
-      localStorage.setItem('inocare_lab_reports', JSON.stringify(nextReports));
+      mergeScopedSliceIntoStorage({ storageKey: 'inocare_lab_reports', ownSlice: nextReports, owner: labProfile, matchesFn: matchesLab, stampFields: labStamp });
       window.dispatchEvent(new Event('inocare_lab_reports_updated'));
     } catch {}
   };
 
   const deleteReport = (id) => {
-    // Only remove from the Lab's own dashboard; keep it for the patient if they haven't deleted it
     const nextReports = reports
       .map((r) => (r.id === id ? { ...r, deletedByLab: true } : r))
       .filter((r) => !(r.deletedByPatient && r.deletedByLab));
     setReports(nextReports);
     try {
-      localStorage.setItem('inocare_lab_reports', JSON.stringify(nextReports));
+      mergeScopedSliceIntoStorage({ storageKey: 'inocare_lab_reports', ownSlice: nextReports, owner: labProfile, matchesFn: matchesLab, stampFields: labStamp });
       window.dispatchEvent(new Event('inocare_lab_reports_updated'));
     } catch {}
   };
@@ -622,6 +794,7 @@ export const LabProvider = ({ children }) => {
 
     const newPayment = {
       id: newTxnId,
+      ...labStamp,
       bookingId: paymentData.bookingId,
       patientName: paymentData.patientName,
       patientId: paymentData.patientId || 'INO-PT-1001',
@@ -638,7 +811,6 @@ export const LabProvider = ({ children }) => {
 
     setPayments((prev) => [newPayment, ...prev]);
 
-    // Also update matching booking payment status
     if (paymentData.bookingId) {
       setBookings((prev) =>
         prev.map((b) =>
@@ -655,9 +827,10 @@ export const LabProvider = ({ children }) => {
   const visibleLabReports = reports.filter((r) => r && !r.deletedByLab);
 
   // Dashboard Aggregated Metrics (Module 1 KPIs)
+  const todayStr = new Date().toISOString().split('T')[0];
   const stats = {
     totalTests: testCatalog.length,
-    todayBookings: bookings.filter((b) => b.bookingDate === '2026-11-25').length,
+    todayBookings: bookings.filter((b) => b.bookingDate === todayStr || b.bookingDate === '2026-11-25').length,
     pendingTests: processingTests.filter(
       (p) => p.currentStage === 'Sample Collected' || p.currentStage === 'Processing Started' || p.currentStage === 'Under Testing'
     ).length,

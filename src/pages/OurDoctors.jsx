@@ -5,6 +5,7 @@ import DoctorCard from '../components/DoctorCard';
 import { useLanguage } from '../context/LanguageContext';
 import { useAdmin } from '../admin/context/AdminContext';
 import { isPubliclyVisibleDoctor, normalizeDoctorRecord } from '../utils/doctorSync';
+import { DOCTORS_LOCALIZATION } from '../utils/publicPageLocalization';
 import {
   Search,
   Filter,
@@ -21,7 +22,8 @@ import {
 } from 'lucide-react';
 
 export default function OurDoctors() {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
+  const loc = lang !== 'en' ? DOCTORS_LOCALIZATION[lang] : null;
   const adminCtx = useAdmin();
   const allDoctors = useMemo(() => {
     const source = adminCtx ? (adminCtx.doctors || []) : DOCTORS;
@@ -171,7 +173,7 @@ export default function OurDoctors() {
               }}
             >
               <ShieldCheck size={14} />
-              <span>{t.doctorsBadgeTop || 'TOP 1% BOARD-CERTIFIED SPECIALISTS'}</span>
+              <span>{loc?.heroBadge || t.doctorsBadgeTop || 'TOP 1% BOARD-CERTIFIED SPECIALISTS'}</span>
             </div>
 
             <h1
@@ -185,7 +187,7 @@ export default function OurDoctors() {
                 letterSpacing: '-0.01em',
               }}
             >
-              {t.doctorsDirectoryTitle || 'Consult with Verified Medical Experts'}
+              {loc?.heroTitle || t.doctorsDirectoryTitle || 'Consult with Verified Medical Experts'}
             </h1>
 
             <p
@@ -196,7 +198,7 @@ export default function OurDoctors() {
                 marginBottom: '26px',
               }}
             >
-              {t.doctorsDirectorySubtitle || 'Browse our team of top consultants across 30+ medical specialties. View verified credentials, clinical experience, available hospital timings, and book in-person or telehealth consultations instantly.'}
+              {loc?.heroSubtitle || t.doctorsDirectorySubtitle || 'Browse our team of top consultants across 30+ medical specialties. View verified credentials, clinical experience, available hospital timings, and book in-person or telehealth consultations instantly.'}
             </p>
 
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '18px', alignItems: 'center' }}>
@@ -284,7 +286,7 @@ export default function OurDoctors() {
                       cursor: 'pointer',
                     }}
                   >
-                    Clear
+                    {loc?.clearText || 'Clear'}
                   </button>
                 )}
               </div>
@@ -330,7 +332,7 @@ export default function OurDoctors() {
             >
               <span style={{ fontSize: '13px', fontWeight: 700, color: '#425a6b', whiteSpace: 'nowrap', marginRight: '6px' }}>
                 <Filter size={13} style={{ display: 'inline', marginRight: '4px', verticalAlign: '-2px' }} />
-                Specialty:
+                {loc?.specialtyLabel || 'Specialty:'}
               </span>
               {specialties.map((spec) => {
                 const isSelected = selectedSpecialty === spec;
@@ -375,13 +377,14 @@ export default function OurDoctors() {
             }}
           >
             <div style={{ fontSize: '15px', fontWeight: 700, color: '#0a2233' }}>
-              Showing{' '}
+              {loc?.showingPrefix || 'Showing'}{' '}
               <span style={{ color: '#004b70', fontWeight: 800 }}>
                 {filteredAndSortedDoctors.length}
               </span>{' '}
-              available specialists
-              {selectedSpecialty !== 'All' && ` in ${selectedSpecialty}`}
-              {searchTerm && ` matching "${searchTerm}"`}
+              {loc?.availableSpecialists || 'available specialists'}
+              {selectedSpecialty !== 'All' &&
+                ` ${loc?.inDepartment || 'in'} ${t['spec_' + selectedSpecialty.replace(/\s+/g, '_')] || selectedSpecialty}`}
+              {searchTerm && ` ${loc?.matchingQuery || 'matching'} "${searchTerm}"`}
             </div>
 
             {(selectedSpecialty !== 'All' || searchTerm || sortBy !== 'rating') && (
@@ -401,7 +404,7 @@ export default function OurDoctors() {
                 }}
               >
                 <RotateCcw size={14} />
-                <span>Reset Filters</span>
+                <span>{loc?.resetFilters || 'Reset Filters'}</span>
               </button>
             )}
           </div>

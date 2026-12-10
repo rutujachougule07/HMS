@@ -1,10 +1,11 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { useOutletContext } from 'react-router-dom';
+import { useOutletContext, useLocation } from 'react-router-dom';
 import { useData } from '../context/DataContext';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useAdmin } from '../admin/context/AdminContext';
+import { matchesPatient } from '../utils/accountScope';
 import {
   Pill,
   FileText,
@@ -105,8 +106,17 @@ export default function Prescriptions() {
   const { onViewPrescription } = useOutletContext() || {};
   const { t } = useLanguage();
   const adminCtx = useAdmin();
+  const location = useLocation();
 
-  const [activeTab, setActiveTab] = useState('medicals'); // 'medicals' | 'prescriptions' | 'orders'
+  const [activeTab, setActiveTab] = useState(
+    location.state?.tab || 'medicals'
+  ); // 'medicals' | 'prescriptions' | 'orders'
+
+  useEffect(() => {
+    if (location.state?.tab) {
+      setActiveTab(location.state.tab);
+    }
+  }, [location.state?.tab]);
   const [selectedPharmacyId, setSelectedPharmacyId] = useState('ALL');
   const [selectedCategory, setSelectedCategory] = useState('ALL');
   const [searchTerm, setSearchTerm] = useState('');
@@ -154,15 +164,13 @@ export default function Prescriptions() {
   }, []);
 
   const myOrders = useMemo(() => {
-    const uid = (user?.patientId || '').trim().toLowerCase();
-    const uname = (user?.fullName || '').trim().toLowerCase();
+    if (!user) return [];
+    const ownerName = String(user.fullName || user.name || '').trim().toLowerCase();
     return allOrders.filter((o) => {
-      if (!o) return false;
-      const oid = (o.patientId || '').trim().toLowerCase();
-      const oname = (o.patientName || '').trim().toLowerCase();
-      if (uid && oid) return oid === uid;
-      if (uname && oname) return oname === uname;
-      return true;
+      if (matchesPatient(o, user)) return true;
+      const ordPatId = String(o?.patientId || '').trim().toUpperCase();
+      const ordName = String(o?.patientName || '').trim().toLowerCase();
+      return ordPatId === 'INO-PATIENT' && Boolean(ownerName) && ordName === ownerName;
     });
   }, [allOrders, user]);
 
@@ -296,8 +304,13 @@ export default function Prescriptions() {
           prescriptionRequired: Boolean(med.prescriptionRequired),
         },
       ];
-    } else if (rx && Array.isArray(rx.medications)) {
-      initialItems = rx.medications.map((m, idx) => ({
+    } else if (rx) {
+      const rxMeds = Array.isArray(rx.medications)
+        ? rx.medications
+        : Array.isArray(rx.medicines)
+        ? rx.medicines
+        : [];
+      initialItems = rxMeds.map((m, idx) => ({
         medicineId: `rx-item-${idx}-${Date.now()}`,
         medicineName: [m.name, m.dosage].filter(Boolean).join(' '),
         category: 'Prescribed Medicine',
@@ -352,9 +365,14 @@ export default function Prescriptions() {
       return;
     }
     setOrderForm((prev) => {
+      const rxMeds = Array.isArray(rx.medications)
+        ? rx.medications
+        : Array.isArray(rx.medicines)
+        ? rx.medicines
+        : [];
       const rxItems =
-        prev.items.length === 0 && Array.isArray(rx.medications)
-          ? rx.medications.map((m, idx) => ({
+        prev.items.length === 0 && rxMeds.length > 0
+          ? rxMeds.map((m, idx) => ({
               medicineId: `rx-item-${idx}-${Date.now()}`,
               medicineName: [m.name, m.dosage].filter(Boolean).join(' '),
               category: 'Prescribed Medicine',
@@ -499,8 +517,10 @@ export default function Prescriptions() {
     const newOrder = {
       id: orderId,
       orderNumber,
+      ...(user?.uid ? { uid: user.uid, patientUid: user.uid } : {}),
       patientName: orderForm.patientName.trim() || user?.fullName || 'Patient',
-      patientId: orderForm.patientId.trim() || user?.patientId || 'INO-PATIENT',
+      patientId: orderForm.patientId.trim() || user?.patientId || user?.id || 'INO-PATIENT',
+      patientEmail: user?.email || '',
       contact: orderForm.contact.trim() || 'N/A',
       deliveryAddress: orderForm.deliveryAddress.trim() || 'Self Pickup / Registered Address',
       pharmacyId: chosenPharma.id,
@@ -1409,13 +1429,15 @@ export default function Prescriptions() {
                   <div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                       <h3 style={{ fontSize: '17px', fontWeight: 800, color: '#1E293B', margin: 0 }}>
-                        {rx.rxNumber}
+                        {rx.rxNumber || rx.prescriptionId || rx.id}
                       </h3>
-                      <span className="badge badge-blue">{(rx.medications || []).length} Prescribed Meds</span>
+                      <span className="badge badge-blue">
+                        {(rx.medications || rx.medicines || []).length} Prescribed Meds
+                      </span>
                     </div>
 
                     <div style={{ fontSize: '14px', fontWeight: 700, color: '#0D47A1', marginTop: '2px' }}>
-                      {rx.doctorName} • {rx.doctorSpecialty}
+                      {rx.doctorName} • {rx.doctorSpecialty || 'Specialist'}
                     </div>
 
                     <div style={{ fontSize: '13px', color: '#475569', marginTop: '4px' }}>
@@ -1719,7 +1741,7 @@ export default function Prescriptions() {
                             <option value="">-- Select e-Rx --</option>
                             {prescriptions.map((rx) => (
                               <option key={rx.id} value={rx.id}>
-                                {rx.rxNumber} — {rx.doctorName} ({rx.date})
+                                {rx.rxNumber || rx.prescriptionId || rx.id} — {rx.doctorName} ({rx.date})
                               </option>
                             ))}
                           </select>

@@ -133,7 +133,9 @@ export default function AppointmentModal({
 
       const patientName = currentUser?.fullName || currentUser?.name || 'Registered Patient';
       const patientPhone = currentUser?.phone || '+91 98220 00111';
-      const patientId = currentUser?.id || 'INO-PAT-1082';
+      const patientEmail = currentUser?.email || '';
+      const patientUid = currentUser?.uid || '';
+      const patientId = currentUser?.patientId || currentUser?.id || 'INO-PAT-1082';
       const hospitalName = doctor.hospitalName || doctor.hospital || 'INOCARE Central Pavilion';
       const fee = doctor.fee || doctor.consultationFee || '500';
       const reasonText = symptoms || `Routine consultation for ${currentDept ? currentDept.name : doctor.specialty}`;
@@ -146,6 +148,7 @@ export default function AppointmentModal({
         department: currentDept ? currentDept.name : doctor.specialty,
         patientId,
         patientName,
+        patientEmail,
         patientPhone,
         hospitalName,
         fee,
@@ -153,18 +156,21 @@ export default function AppointmentModal({
         timeSlot: selectedSlot,
         type: consultationType,
         symptoms: reasonText,
+        status: 'Pending',
       });
 
-      // 2. Doctor Portal Sync (appears as Pending on Doctor Dashboard)
+      // 2. Doctor Portal Sync (appears as Pending on Doctor Dashboard unless auto-approved)
       if (doctorCtx?.bookPatientAppointment) {
         doctorCtx.bookPatientAppointment({
           id: createdApt?.id,
+          ...(patientUid || createdApt?.uid ? { uid: patientUid || createdApt?.uid, patientUid: patientUid || createdApt?.patientUid } : {}),
           doctorId: doctor.id,
           doctorName: doctor.name,
           doctorSpecialty: doctor.specialty,
           hospitalName,
           fee,
           patientName,
+          patientEmail,
           patientPhone,
           patientId,
           date,

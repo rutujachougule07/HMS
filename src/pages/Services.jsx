@@ -5,6 +5,7 @@ import ServiceCard from '../components/ServiceCard';
 import { useLanguage } from '../context/LanguageContext';
 import { useAdmin } from '../admin/context/AdminContext';
 import { INITIAL_SERVICES_CONTENT } from '../admin/data/adminMockData';
+import { SERVICES_LOCALIZATION } from '../utils/publicPageLocalization';
 import {
   Stethoscope,
   Calendar,
@@ -45,7 +46,8 @@ const DEPT_ICON_MAP = {
 };
 
 export default function Services() {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
+  const loc = lang !== 'en' ? SERVICES_LOCALIZATION[lang] : null;
   const adminCtx = useAdmin();
   const currentServices = adminCtx?.services || SERVICES;
   const servicesContent = {
@@ -61,6 +63,7 @@ export default function Services() {
       : INITIAL_SERVICES_CONTENT.clinicalDepartments
   ).map((dept) => ({
     ...dept,
+    ...(loc?.clinicalDepartments?.[dept.id] || {}),
     icon: dept.icon || DEPT_ICON_MAP[dept.iconName] || HeartPulse,
   }));
 
@@ -136,7 +139,7 @@ export default function Services() {
               }}
             >
               <Sparkles size={14} />
-              <span>{servicesContent.heroBadge || t.servicesHeroBadge || 'COMPREHENSIVE MULTI-SPECIALTY CARE'}</span>
+              <span>{loc?.heroBadge || servicesContent.heroBadge || t.servicesHeroBadge || 'COMPREHENSIVE MULTI-SPECIALTY CARE'}</span>
             </div>
 
             <h1
@@ -150,7 +153,7 @@ export default function Services() {
                 letterSpacing: '-0.01em',
               }}
             >
-              {servicesContent.heroTitle || t.servicesHeroTitle || 'World-Class Clinical Expertise & Diagnostics'}
+              {loc?.heroTitle || servicesContent.heroTitle || t.servicesHeroTitle || 'World-Class Clinical Expertise & Diagnostics'}
             </h1>
 
             <p
@@ -161,7 +164,7 @@ export default function Services() {
                 marginBottom: '26px',
               }}
             >
-              {servicesContent.heroSubtitle || t.servicesHeroSubtitle || 'From routine health checkups and preventive screenings to high-precision robotic surgeries and emergency trauma care.'}
+              {loc?.heroSubtitle || servicesContent.heroSubtitle || t.servicesHeroSubtitle || 'From routine health checkups and preventive screenings to high-precision robotic surgeries and emergency trauma care.'}
             </p>
 
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '14px' }}>
@@ -172,7 +175,7 @@ export default function Services() {
                 style={{ minHeight: '46px', padding: '0 26px', fontSize: '14px' }}
               >
                 <Calendar size={17} />
-                <span>{servicesContent.primaryCtaText || t.bookAppointment || 'Book Appointment'}</span>
+                <span>{loc?.secondaryCtaText || servicesContent.primaryCtaText || t.bookAppointment || 'Book Appointment'}</span>
               </button>
 
               <Link
@@ -185,7 +188,7 @@ export default function Services() {
                 }}
               >
                 <Stethoscope size={17} color="#ffa94d" />
-                <span>{servicesContent.secondaryCtaText || 'Find a Doctor'}</span>
+                <span>{loc?.primaryCtaText || servicesContent.secondaryCtaText || t.findDoctor || 'Find a Doctor'}</span>
               </Link>
             </div>
           </div>
@@ -218,7 +221,7 @@ export default function Services() {
         <div className="container">
           <div style={{ textAlign: 'center', maxWidth: '640px', margin: '0 auto 40px' }}>
             <div className="eyebrow" style={{ justifyContent: 'center' }}>
-              {servicesContent.departmentsEyebrow || t.servicesHeroBadge || 'SPECIALIZED CLINICAL INSTITUTES'}
+              {loc?.departmentsEyebrow || servicesContent.departmentsEyebrow || t.servicesHeroBadge || 'SPECIALIZED CLINICAL INSTITUTES'}
             </div>
             <h2
               style={{
@@ -230,10 +233,10 @@ export default function Services() {
                 lineHeight: 1.15,
               }}
             >
-              {servicesContent.departmentsTitle || t.clinicalDepartmentsTitle || 'Centers of Medical Excellence'}
+              {loc?.departmentsTitle || servicesContent.departmentsTitle || t.clinicalDepartmentsTitle || 'Centers of Medical Excellence'}
             </h2>
             <p style={{ fontSize: '15px', color: '#425a6b', lineHeight: 1.65 }}>
-              {servicesContent.departmentsSubtitle || t.clinicalDepartmentsSubtitle || 'Select a specialized clinical institute below to view our treatment capabilities, technological infrastructure, and specialist consultation timings.'}
+              {loc?.departmentsSubtitle || servicesContent.departmentsSubtitle || t.clinicalDepartmentsSubtitle || 'Select a specialized clinical institute below to view our treatment capabilities, technological infrastructure, and specialist consultation timings.'}
             </p>
           </div>
 
@@ -356,7 +359,7 @@ export default function Services() {
                     style={{ minHeight: '44px', padding: '0 22px', fontSize: '14px' }}
                   >
                     <Calendar size={16} />
-                    <span>Book Specialist</span>
+                    <span>{loc?.bookSpecialistBtn || 'Book Specialist'}</span>
                   </button>
 
                   <Link
@@ -364,7 +367,7 @@ export default function Services() {
                     className="btn btn-outline-teal"
                     style={{ minHeight: '44px', padding: '0 22px', fontSize: '14px' }}
                   >
-                    <span>View Department Doctors</span>
+                    <span>{loc?.viewDeptDoctorsBtn || 'View Department Doctors'}</span>
                   </Link>
                 </div>
               </div>
@@ -379,7 +382,7 @@ export default function Services() {
                 }}
               >
                 <h4 style={{ fontFamily: 'var(--font-serif)', fontSize: '1.35rem', fontWeight: 600, color: '#002b44', marginBottom: '16px' }}>
-                  Key Clinical Capabilities & Equipment:
+                  {loc?.keyCapabilitiesTitle || 'Key Clinical Capabilities & Equipment:'}
                 </h4>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                   {currentDept.features.map((feat, idx) => (

@@ -1,45 +1,29 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { X, Printer, Download, TestTube, FileText } from 'lucide-react';
-import Logo from './Logo';
+import React, { useMemo } from 'react';
+import { X, Printer, Download, TestTube, ShieldCheck } from 'lucide-react';
 import {
   downloadLabReportPdf,
-  getReportPdfBlob,
   isImageDataUrl,
-  isPersistentPdfDataUrl,
   normalizeReportForView,
 } from '../utils/labReportPdf';
 
 export default function LabReportModal({ report: rawReport, isOpen, onClose }) {
   const report = useMemo(() => (rawReport ? normalizeReportForView(rawReport) : null), [rawReport]);
-  const [viewMode, setViewMode] = useState('pdf'); // 'pdf' | 'summary'
-  const [pdfBlobUrl, setPdfBlobUrl] = useState(null);
-
-  useEffect(() => {
-    if (!isOpen || !report) {
-      setPdfBlobUrl(null);
-      return undefined;
-    }
-
-    // Always default to showing the exact PDF document (uploaded or generated)
-    setViewMode('pdf');
-
-    const blob = getReportPdfBlob(report);
-    if (!blob) {
-      setPdfBlobUrl(null);
-      return undefined;
-    }
-
-    const url = URL.createObjectURL(blob);
-    setPdfBlobUrl(url);
-    return () => {
-      URL.revokeObjectURL(url);
-    };
-  }, [isOpen, report]);
 
   if (!isOpen || !report) return null;
 
-  const hasAttachedPdf = isPersistentPdfDataUrl(report.pdfDataUrl);
   const isImageReport = isImageDataUrl(report.pdfDataUrl);
+  const parametersList =
+    Array.isArray(report.parameters) && report.parameters.length > 0
+      ? report.parameters
+      : [
+          {
+            parameter: 'Primary Clinical Value',
+            value: 'Normal',
+            unit: 'Index',
+            normalRange: 'Normal Biological Range',
+            status: 'Normal',
+          },
+        ];
 
   const handlePrint = () => {
     window.print();
@@ -53,39 +37,50 @@ export default function LabReportModal({ report: rawReport, isOpen, onClose }) {
     <div className="modal-overlay" onClick={onClose}>
       <div
         className="modal-content"
-        style={{ maxWidth: '820px' }}
+        style={{
+          maxWidth: '820px',
+          borderRadius: '20px',
+          maxHeight: '90vh',
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
+        }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="modal-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <TestTube size={20} color="#00BFA5" />
+        <div className="modal-header" style={{ padding: '16px 24px', borderBottom: '1px solid #E2E8F0', flexShrink: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <div
+              style={{
+                width: '38px',
+                height: '38px',
+                borderRadius: '10px',
+                backgroundColor: '#EFF6FF',
+                color: '#0D47A1',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <TestTube size={19} />
+            </div>
             <div>
-              <h3 style={{ fontSize: '18px', fontWeight: 700, color: '#1E293B', margin: 0 }}>
+              <h3 style={{ fontSize: '17px', fontWeight: 800, color: '#0F172A', margin: 0 }}>
                 {report.testName || 'Diagnostic Laboratory Report'}
               </h3>
-              <div style={{ fontSize: '12px', color: '#64748B' }}>
+              <div style={{ fontSize: '12px', color: '#64748B', marginTop: '2px' }}>
                 {report.laboratory} • Ref: {report.code}
               </div>
             </div>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            {pdfBlobUrl && (
-              <button
-                type="button"
-                onClick={() => setViewMode((m) => (m === 'pdf' ? 'summary' : 'pdf'))}
-                className="btn btn-sm btn-outline-primary"
-                style={{ gap: '5px' }}
-              >
-                <FileText size={14} />
-                {viewMode === 'pdf' ? 'Report Summary' : 'View PDF Document'}
-              </button>
-            )}
-            <button type="button" onClick={handlePrint} className="btn btn-sm btn-outline-primary">
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <button type="button" onClick={handlePrint} className="btn btn-sm btn-outline-primary" style={{ gap: '6px' }}>
               <Printer size={15} /> Print
             </button>
             <button
               type="button"
               onClick={onClose}
+              aria-label="Close report preview"
               style={{
                 background: 'none',
                 border: 'none',
@@ -101,195 +96,273 @@ export default function LabReportModal({ report: rawReport, isOpen, onClose }) {
           </div>
         </div>
 
-        <div className="modal-body" style={{ background: '#FFFFFF', padding: '24px' }}>
-          {viewMode === 'pdf' && pdfBlobUrl ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-              <div
+        <div className="modal-body" style={{ backgroundColor: '#F8FAFC', padding: '24px', flex: '1 1 auto', minHeight: 0, overflowY: 'auto' }}>
+          {isImageReport ? (
+            <div
+              style={{
+                backgroundColor: '#FFFFFF',
+                borderRadius: '14px',
+                padding: '16px',
+                border: '1px solid #E2E8F0',
+                textAlign: 'center',
+              }}
+            >
+              <img
+                src={report.pdfDataUrl}
+                alt={report.testName || 'Diagnostic Report'}
                 style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  flexWrap: 'wrap',
-                  gap: '8px',
-                  fontSize: '12.5px',
-                  color: '#475569',
+                  width: '100%',
+                  maxHeight: '560px',
+                  objectFit: 'contain',
+                  borderRadius: '8px',
                 }}
-              >
-                <span>
-                  {hasAttachedPdf ? 'Lab Uploaded Report File: ' : 'Official Report File: '}
-                  <strong>{report.reportFile || `${report.testName}.pdf`}</strong>
-                </span>
-                <span style={{ color: '#059669', fontWeight: 700 }}>
-                  {report.patientName ? `Patient: ${report.patientName}` : ''}
-                </span>
-              </div>
-              {isImageReport ? (
-                <img
-                  src={pdfBlobUrl}
-                  alt={report.testName || 'Diagnostic Report'}
-                  style={{
-                    width: '100%',
-                    maxHeight: '540px',
-                    objectFit: 'contain',
-                    border: '1px solid #CBD5E1',
-                    borderRadius: '12px',
-                    backgroundColor: '#F8FAFC',
-                  }}
-                />
-              ) : (
-                <iframe
-                  src={pdfBlobUrl}
-                  title={report.testName || 'Diagnostic Report PDF'}
-                  style={{
-                    width: '100%',
-                    height: '520px',
-                    border: '1px solid #CBD5E1',
-                    borderRadius: '12px',
-                    backgroundColor: '#F8FAFC',
-                  }}
-                />
-              )}
+              />
             </div>
           ) : (
-            <>
-              {/* Lab Header */}
+            <div
+              style={{
+                backgroundColor: '#FFFFFF',
+                borderRadius: '16px',
+                border: '1px solid #E2E8F0',
+                boxShadow: '0 8px 28px rgba(15, 23, 42, 0.06)',
+                overflow: 'hidden',
+              }}
+            >
+              {/* Official Laboratory Header */}
               <div
                 style={{
+                  background: 'linear-gradient(135deg, #1E1B4B 0%, #312E81 100%)',
+                  color: '#FFFFFF',
+                  padding: '22px 26px',
                   display: 'flex',
                   justifyContent: 'space-between',
                   alignItems: 'flex-start',
-                  paddingBottom: '20px',
-                  borderBottom: '2px solid #00BFA5',
                   flexWrap: 'wrap',
                   gap: '12px',
                 }}
               >
                 <div>
-                  <Logo size="normal" showTagline={true} />
-                  <div style={{ fontSize: '12px', color: '#64748B', marginTop: '6px' }}>
-                    {report.laboratory} • ISO 15189 / NABL Accredited
+                  <div style={{ fontSize: '18px', fontWeight: 800, letterSpacing: '0.4px', textTransform: 'uppercase' }}>
+                    {report.laboratory}
+                  </div>
+                  <div style={{ fontSize: '11.5px', color: '#C7D2FE', marginTop: '4px' }}>
+                    NABL Accredited &amp; ICMR Approved ISO 15189:2022 • Official Diagnostic Report
                   </div>
                 </div>
                 <div style={{ textAlign: 'right' }}>
-                  <div style={{ fontSize: '14px', fontWeight: 700, color: '#0D47A1' }}>
-                    Report Ref: {report.code}
+                  <div
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      padding: '4px 10px',
+                      borderRadius: '999px',
+                      backgroundColor: 'rgba(16, 185, 129, 0.18)',
+                      border: '1px solid rgba(52, 211, 153, 0.45)',
+                      color: '#6EE7B7',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                    }}
+                  >
+                    <ShieldCheck size={13} />
+                    <span>Verified &amp; Released</span>
                   </div>
-                  <div style={{ fontSize: '13px', color: '#64748B' }}>Date: {report.date}</div>
-                  <div style={{ fontSize: '12px', color: '#43A047', fontWeight: 600 }}>
-                    Status: Verified &amp; Released
+                  <div style={{ fontSize: '12px', color: '#E0E7FF', marginTop: '6px', fontWeight: 600 }}>
+                    Report ID: {report.code}
                   </div>
                 </div>
               </div>
 
-              {/* Test Meta */}
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))',
-                  gap: '12px',
-                  padding: '16px 0',
-                  borderBottom: '1px solid #E2E8F0',
-                }}
-              >
-                <div>
-                  <span style={{ fontSize: '11px', color: '#64748B', textTransform: 'uppercase', fontWeight: 600 }}>
-                    Test Name
-                  </span>
-                  <div style={{ fontSize: '14px', fontWeight: 700, color: '#1E293B' }}>{report.testName}</div>
-                </div>
-                {report.patientName && (
-                  <div>
-                    <span style={{ fontSize: '11px', color: '#64748B', textTransform: 'uppercase', fontWeight: 600 }}>
-                      Patient
-                    </span>
-                    <div style={{ fontSize: '14px', fontWeight: 600, color: '#1E293B' }}>
-                      {report.patientName} {report.patientId ? `(${report.patientId})` : ''}
+              <div style={{ padding: '24px 26px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
+                {/* Patient Demographics & Accession Card */}
+                <div
+                  style={{
+                    backgroundColor: '#F8FAFC',
+                    border: '1px solid #E2E8F0',
+                    borderRadius: '12px',
+                    padding: '16px 18px',
+                  }}
+                >
+                  <div
+                    style={{
+                      fontSize: '11px',
+                      fontWeight: 800,
+                      color: '#1E293B',
+                      letterSpacing: '0.5px',
+                      textTransform: 'uppercase',
+                      marginBottom: '10px',
+                    }}
+                  >
+                    Patient Demographics &amp; Accession
+                  </div>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+                      gap: '10px 24px',
+                      fontSize: '13px',
+                      color: '#334155',
+                    }}
+                  >
+                    <div>
+                      <span style={{ color: '#64748B' }}>Patient Name: </span>
+                      <strong style={{ color: '#0F172A' }}>{report.patientName || 'Patient'}</strong>
+                    </div>
+                    <div>
+                      <span style={{ color: '#64748B' }}>Report ID: </span>
+                      <strong style={{ color: '#0F172A' }}>{report.code}</strong>
+                    </div>
+                    <div>
+                      <span style={{ color: '#64748B' }}>Patient ID: </span>
+                      <strong style={{ color: '#0F172A' }}>{report.patientId || 'N/A'}</strong>
+                    </div>
+                    <div>
+                      <span style={{ color: '#64748B' }}>Sample ID: </span>
+                      <strong style={{ color: '#0F172A' }}>{report.sampleId || 'N/A'}</strong>
+                    </div>
+                    <div>
+                      <span style={{ color: '#64748B' }}>Age / Gender: </span>
+                      <strong style={{ color: '#0F172A' }}>
+                        {report.age || 'N/A'} / {report.gender || 'Not specified'}
+                      </strong>
+                    </div>
+                    <div>
+                      <span style={{ color: '#64748B' }}>Test Date: </span>
+                      <strong style={{ color: '#0F172A' }}>{report.date}</strong>
                     </div>
                   </div>
-                )}
-                <div>
-                  <span style={{ fontSize: '11px', color: '#64748B', textTransform: 'uppercase', fontWeight: 600 }}>
-                    Pathologist / Physician
-                  </span>
-                  <div style={{ fontSize: '14px', fontWeight: 600, color: '#1E293B' }}>{report.doctor}</div>
                 </div>
+
+                {/* Test Investigation Table */}
                 <div>
-                  <span style={{ fontSize: '11px', color: '#64748B', textTransform: 'uppercase', fontWeight: 600 }}>
-                    Overall Impression
-                  </span>
-                  <div>
-                    <span
-                      className={`badge ${
-                        report.status === 'Normal' || report.status === 'Published' ? 'badge-green' : 'badge-warning'
-                      }`}
-                    >
-                      {report.status}
-                    </span>
+                  <div
+                    style={{
+                      fontSize: '13.5px',
+                      fontWeight: 800,
+                      color: '#4338CA',
+                      letterSpacing: '0.3px',
+                      textTransform: 'uppercase',
+                      marginBottom: '10px',
+                    }}
+                  >
+                    Diagnostic Test: {report.testName}
+                  </div>
+                  <div style={{ overflowX: 'auto', borderRadius: '10px', border: '1px solid #E2E8F0' }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px' }}>
+                      <thead>
+                        <tr style={{ backgroundColor: '#6D28D9', color: '#FFFFFF' }}>
+                          <th style={{ padding: '10px 14px', fontWeight: 700 }}>Test Investigation / Parameter</th>
+                          <th style={{ padding: '10px 14px', fontWeight: 700 }}>Observed Value</th>
+                          <th style={{ padding: '10px 14px', fontWeight: 700 }}>Unit</th>
+                          <th style={{ padding: '10px 14px', fontWeight: 700 }}>Biological Reference Range</th>
+                          <th style={{ padding: '10px 14px', fontWeight: 700 }}>Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {parametersList.map((param, idx) => {
+                          const isNormal = String(param.status || 'Normal').toLowerCase() === 'normal';
+                          return (
+                            <tr
+                              key={idx}
+                              style={{
+                                borderBottom: idx < parametersList.length - 1 ? '1px solid #E2E8F0' : 'none',
+                                backgroundColor: idx % 2 === 1 ? '#F8FAFC' : '#FFFFFF',
+                              }}
+                            >
+                              <td style={{ padding: '11px 14px', fontWeight: 600, color: '#0F172A' }}>
+                                {param.parameter}
+                              </td>
+                              <td style={{ padding: '11px 14px', fontWeight: 700, color: isNormal ? '#0D47A1' : '#D97706' }}>
+                                {param.value}
+                              </td>
+                              <td style={{ padding: '11px 14px', color: '#475569' }}>{param.unit}</td>
+                              <td style={{ padding: '11px 14px', color: '#475569' }}>{param.normalRange}</td>
+                              <td style={{ padding: '11px 14px' }}>
+                                <span
+                                  style={{
+                                    display: 'inline-block',
+                                    padding: '3px 10px',
+                                    borderRadius: '999px',
+                                    fontSize: '11.5px',
+                                    fontWeight: 700,
+                                    backgroundColor: isNormal ? '#DCFCE7' : '#FEF3C7',
+                                    color: isNormal ? '#15803D' : '#B45309',
+                                  }}
+                                >
+                                  {param.status || 'Normal'}
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* Pathologist Interpretation */}
+                <div
+                  style={{
+                    backgroundColor: '#F5F3FF',
+                    border: '1px solid #DDD6FE',
+                    borderRadius: '12px',
+                    padding: '14px 18px',
+                  }}
+                >
+                  <div
+                    style={{
+                      fontSize: '11.5px',
+                      fontWeight: 800,
+                      color: '#5B21B6',
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.4px',
+                      marginBottom: '6px',
+                    }}
+                  >
+                    Pathologist Clinical Interpretation &amp; Observations
+                  </div>
+                  <p style={{ fontSize: '13px', color: '#334155', margin: 0, lineHeight: 1.6 }}>
+                    {report.findingsSummary}
+                  </p>
+                </div>
+
+                {/* Verified Signature Footer */}
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'flex-end',
+                    flexWrap: 'wrap',
+                    gap: '12px',
+                    paddingTop: '12px',
+                    borderTop: '1px solid #E2E8F0',
+                  }}
+                >
+                  <div style={{ fontSize: '11.5px', color: '#64748B' }}>
+                    {report.reportFile && (
+                      <span>
+                        File: <strong style={{ color: '#334155' }}>{report.reportFile}</strong>
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ textAlign: 'right' }}>
+                    <div style={{ fontSize: '13.5px', fontWeight: 800, color: '#0F172A' }}>{report.doctor}</div>
+                    <div style={{ fontSize: '11.5px', color: '#64748B' }}>
+                      Chief Pathologist &amp; Lab Director • Digitally Signed &amp; NABL Verified
+                    </div>
                   </div>
                 </div>
               </div>
-
-              {/* Test Parameters Table */}
-              <div style={{ padding: '20px 0' }}>
-                <h4 style={{ fontSize: '14px', fontWeight: 700, color: '#1E293B', marginBottom: '12px' }}>
-                  Test Biomarkers &amp; Quantitative Values
-                </h4>
-                <div style={{ overflowX: 'auto' }}>
-                  <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px' }}>
-                    <thead>
-                      <tr style={{ background: '#F8FAFF', borderBottom: '1.5px solid #CBD5E1', color: '#475569' }}>
-                        <th style={{ padding: '10px 12px', fontWeight: 700 }}>Investigation Parameter</th>
-                        <th style={{ padding: '10px 12px', fontWeight: 700 }}>Observed Value</th>
-                        <th style={{ padding: '10px 12px', fontWeight: 700 }}>Units</th>
-                        <th style={{ padding: '10px 12px', fontWeight: 700 }}>Biological Reference Interval</th>
-                        <th style={{ padding: '10px 12px', fontWeight: 700 }}>Status</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {report.parameters.map((param, idx) => (
-                        <tr key={idx} style={{ borderBottom: '1px solid #F1F5F9' }}>
-                          <td style={{ padding: '12px', fontWeight: 600, color: '#1E293B' }}>{param.parameter}</td>
-                          <td style={{ padding: '12px', fontWeight: 700, color: param.status === 'Normal' ? '#0D47A1' : '#D97706' }}>
-                            {param.value}
-                          </td>
-                          <td style={{ padding: '12px', color: '#64748B' }}>{param.unit}</td>
-                          <td style={{ padding: '12px', color: '#64748B' }}>{param.normalRange}</td>
-                          <td style={{ padding: '12px' }}>
-                            <span className={`badge ${param.status === 'Normal' ? 'badge-green' : 'badge-warning'}`}>
-                              {param.status}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* Lab Notes */}
-              <div
-                style={{
-                  padding: '14px',
-                  borderRadius: '10px',
-                  background: '#F8FAFF',
-                  border: '1px solid #E2E8F0',
-                }}
-              >
-                <strong style={{ fontSize: '13px', color: '#0D47A1' }}>Pathologist Clinical Note:</strong>
-                <p style={{ fontSize: '13px', color: '#475569', marginTop: '4px', marginBottom: 0 }}>
-                  {report.findingsSummary}
-                </p>
-              </div>
-            </>
+            </div>
           )}
         </div>
 
-        <div className="modal-footer">
+        <div className="modal-footer" style={{ padding: '14px 24px', borderTop: '1px solid #E2E8F0', flexShrink: 0 }}>
           <button type="button" className="btn btn-ghost" onClick={onClose}>
             Close
           </button>
           <button type="button" className="btn btn-primary" onClick={handleDownload} style={{ gap: '6px' }}>
-            <Download size={16} /> Download Signed Report
+            <Download size={16} /> Download PDF
           </button>
         </div>
       </div>

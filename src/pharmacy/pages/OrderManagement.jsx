@@ -16,10 +16,18 @@ import {
   ArrowRight,
   Receipt,
   AlertTriangle,
+  Send,
 } from 'lucide-react';
 
 export default function OrderManagement() {
-  const { orders, ORDER_STAGES, updateOrderStatus, confirmOrder, cancelOrder } = usePharmacy();
+  const {
+    orders,
+    ORDER_STAGES,
+    updateOrderStatus,
+    confirmOrder,
+    sendOrderConfirmationToPatient,
+    cancelOrder,
+  } = usePharmacy();
   const { lang } = useLanguage();
 
   const [activeStageFilter, setActiveStageFilter] = useState('All');
@@ -27,6 +35,22 @@ export default function OrderManagement() {
   const [cancelModalOpen, setCancelModalOpen] = useState(false);
   const [selectedOrderId, setSelectedOrderId] = useState(null);
   const [cancelReason, setCancelReason] = useState('Out of stock / Invalid prescription');
+  const [actionBanner, setActionBanner] = useState('');
+
+  const showBanner = (msg) => {
+    setActionBanner(msg);
+    setTimeout(() => setActionBanner(''), 4000);
+  };
+
+  const handleConfirmOrder = (ord) => {
+    confirmOrder(ord.id);
+    showBanner(`Order ${ord.id} confirmed and sent to ${ord.patientName || 'Patient'}'s Dashboard!`);
+  };
+
+  const handleSendToPatient = (ord) => {
+    sendOrderConfirmationToPatient(ord.id);
+    showBanner(`Order ${ord.id} confirmation sent to ${ord.patientName || 'Patient'}'s Dashboard!`);
+  };
 
   const filteredOrders = orders.filter((ord) => {
     const matchesStage = activeStageFilter === 'All' ? true : ord.status === activeStageFilter;
@@ -204,6 +228,26 @@ export default function OrderManagement() {
       </div>
 
       {/* Orders Table */}
+      {actionBanner && (
+        <div
+          style={{
+            padding: '12px 18px',
+            borderRadius: '12px',
+            backgroundColor: '#ECFDF5',
+            border: '1.5px solid #A7F3D0',
+            color: '#065F46',
+            fontSize: '13px',
+            fontWeight: 700,
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+          }}
+        >
+          <CheckCircle2 size={17} color="#059669" />
+          <span>{actionBanner}</span>
+        </div>
+      )}
+
       <div
         style={{
           backgroundColor: '#FFFFFF',
@@ -327,28 +371,36 @@ export default function OrderManagement() {
                       </td>
 
                       <td style={{ padding: '14px 10px' }}>
-                        <span
-                          style={{
-                            fontSize: '11px',
-                            fontWeight: 700,
-                            padding: '3px 10px',
-                            borderRadius: '999px',
-                            backgroundColor: badge.bg,
-                            color: badge.text,
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '4px',
-                          }}
-                        >
-                          {ord.status}
-                        </span>
+                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '4px' }}>
+                          <span
+                            style={{
+                              fontSize: '11px',
+                              fontWeight: 700,
+                              padding: '3px 10px',
+                              borderRadius: '999px',
+                              backgroundColor: badge.bg,
+                              color: badge.text,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                            }}
+                          >
+                            {ord.status}
+                          </span>
+                          {ord.sentToPatientDashboard && (
+                            <span style={{ fontSize: '10px', fontWeight: 700, color: '#059669' }}>
+                              ✓ Sent to Patient
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       <td style={{ padding: '14px 10px', textAlign: 'right' }}>
                         {ord.status === 'New Order' || ord.status === 'Pending Verification' ? (
                           <div style={{ display: 'inline-flex', gap: '6px' }}>
                             <button
-                              onClick={() => confirmOrder(ord.id)}
+                              type="button"
+                              onClick={() => handleConfirmOrder(ord)}
                               style={{
                                 padding: '6px 12px',
                                 backgroundColor: '#059669',
@@ -360,9 +412,10 @@ export default function OrderManagement() {
                                 cursor: 'pointer',
                               }}
                             >
-                              Confirm
+                              Confirm &amp; Send
                             </button>
                             <button
+                              type="button"
                               onClick={() => handleOpenCancel(ord.id)}
                               style={{
                                 padding: '6px 8px',
@@ -378,29 +431,55 @@ export default function OrderManagement() {
                             </button>
                           </div>
                         ) : ord.status === 'Confirmed' || ord.status === 'Verified' ? (
-                          <Link
-                            to="/pharmacy/billing"
-                            state={{ orderId: ord.id, autoOpenBill: true }}
-                            style={{
-                              padding: '6px 12px',
-                              backgroundColor: '#D97706',
-                              color: '#FFFFFF',
-                              borderRadius: '6px',
-                              border: 'none',
-                              fontSize: '11.5px',
-                              fontWeight: 700,
-                              textDecoration: 'none',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '4px',
-                            }}
-                          >
-                            <Receipt size={13} />
-                            Create Invoice
-                          </Link>
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                            <button
+                              type="button"
+                              onClick={() => handleSendToPatient(ord)}
+                              style={{
+                                padding: '6px 11px',
+                                backgroundColor: ord.sentToPatientDashboard ? '#ECFDF5' : '#059669',
+                                color: ord.sentToPatientDashboard ? '#065F46' : '#FFFFFF',
+                                borderRadius: '6px',
+                                border: ord.sentToPatientDashboard ? '1px solid #A7F3D0' : 'none',
+                                fontSize: '11.5px',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                              }}
+                            >
+                              <Send size={12} />
+                              <span>{ord.sentToPatientDashboard ? 'Sent • Notify' : 'Send to Patient'}</span>
+                            </button>
+                            <Link
+                              to="/pharmacy/billing"
+                              state={{ orderId: ord.id, autoOpenBill: true }}
+                              style={{
+                                padding: '6px 12px',
+                                backgroundColor: '#D97706',
+                                color: '#FFFFFF',
+                                borderRadius: '6px',
+                                border: 'none',
+                                fontSize: '11.5px',
+                                fontWeight: 700,
+                                textDecoration: 'none',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                              }}
+                            >
+                              <Receipt size={13} />
+                              Create Invoice
+                            </Link>
+                          </div>
                         ) : ord.status === 'Processing' ? (
                           <button
-                            onClick={() => updateOrderStatus(ord.id, 'Ready for Delivery')}
+                            type="button"
+                            onClick={() => {
+                              updateOrderStatus(ord.id, 'Ready for Delivery');
+                              showBanner(`Order ${ord.id} marked Ready for Delivery & patient notified!`);
+                            }}
                             style={{
                               padding: '6px 12px',
                               backgroundColor: '#2563EB',
@@ -417,7 +496,10 @@ export default function OrderManagement() {
                         ) : ord.status === 'Ready for Delivery' ? (
                           <button
                             type="button"
-                            onClick={() => updateOrderStatus(ord.id, 'Delivered')}
+                            onClick={() => {
+                              updateOrderStatus(ord.id, 'Delivered');
+                              showBanner(`Order ${ord.id} marked Delivered & patient notified!`);
+                            }}
                             style={{
                               padding: '6px 12px',
                               backgroundColor: '#059669',

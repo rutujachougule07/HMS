@@ -87,7 +87,7 @@ export default function Treatments() {
               backdropFilter: 'blur(10px)',
             }}
           >
-            <ShieldCheck size={14} /> {sectionCfg.heroBadge || t.treatments_hero_badge || 'Certified Clinical Protocols & Therapies'}
+            <ShieldCheck size={14} /> {lang !== 'en' ? (t.treatments_hero_badge || sectionCfg.heroBadge) : (sectionCfg.heroBadge || t.treatments_hero_badge || 'Certified Clinical Protocols & Therapies')}
           </div>
 
           <h1
@@ -100,11 +100,11 @@ export default function Treatments() {
               marginBottom: '16px',
             }}
           >
-            {sectionCfg.heroTitle || t.treatments_hero_title || 'Medical Treatments & Procedures'}
+            {lang !== 'en' ? (t.treatments_hero_title || sectionCfg.heroTitle) : (sectionCfg.heroTitle || t.treatments_hero_title || 'Medical Treatments & Procedures')}
           </h1>
 
           <p style={{ fontSize: '16px', color: 'rgba(255, 255, 255, 0.85)', lineHeight: 1.65, marginBottom: '32px' }}>
-            {sectionCfg.heroSubtitle || t.treatments_hero_subtitle || 'Explore physician-reviewed therapeutic protocols, minimally invasive surgeries, pharmacological interventions, and advanced rehabilitation pathways.'}
+            {lang !== 'en' ? (t.treatments_hero_subtitle || sectionCfg.heroSubtitle) : (sectionCfg.heroSubtitle || t.treatments_hero_subtitle || 'Explore physician-reviewed therapeutic protocols, minimally invasive surgeries, pharmacological interventions, and advanced rehabilitation pathways.')}
           </p>
 
           {/* Search Input */}

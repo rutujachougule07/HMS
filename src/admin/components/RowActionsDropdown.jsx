@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown } from 'lucide-react';
 
@@ -14,7 +14,9 @@ export default function RowActionsDropdown({
   buttonLabel = 'Actions',
 }) {
   const buttonRef = useRef(null);
-  const isOpen = activeMenu?.id === rowId;
+  const fallbackId = useId();
+  const effectiveId = rowId ?? fallbackId;
+  const isOpen = Boolean(activeMenu && activeMenu.id != null && activeMenu.id === effectiveId);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -35,11 +37,12 @@ export default function RowActionsDropdown({
       setActiveMenu(null);
       return;
     }
+    if (!buttonRef.current) return;
     const rect = buttonRef.current.getBoundingClientRect();
     const estimatedHeight = items.length * 38 + 20;
     const openAbove = rect.bottom + estimatedHeight > window.innerHeight;
     setActiveMenu({
-      id: rowId,
+      id: effectiveId,
       style: {
         position: 'fixed',
         right: Math.max(12, window.innerWidth - rect.right),
@@ -82,6 +85,7 @@ export default function RowActionsDropdown({
       </button>
 
       {isOpen &&
+        activeMenu?.style &&
         createPortal(
           <div
             onClick={(e) => e.stopPropagation()}

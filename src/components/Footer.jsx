@@ -105,7 +105,7 @@ export default function Footer() {
                   onMouseEnter={(e) => (e.target.style.color = '#7ef0a6')}
                   onMouseLeave={(e) => (e.target.style.color = 'rgba(255, 255, 255, 0.75)')}
                 >
-                  {t.healthHub && t.healthHub !== 'healthHub' ? t.healthHub : 'Health Hub'}
+                  {t.nav_healthHub || t.healthHub || 'Health Hub'}
                 </Link>
               </li>
             </ul>
@@ -171,10 +171,10 @@ export default function Footer() {
                   <input
                     type="email"
                     className="footer-newsletter-input"
-                    aria-label="Email address for health journal"
+                    aria-label={t.newsletterEmailAria || 'Email address for health journal'}
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="Your email address"
+                    placeholder={t.newsletterEmailPlaceholder || 'Your email address'}
                     required
                     style={{
                       background: 'transparent',
@@ -189,7 +189,7 @@ export default function Footer() {
                   />
                   <button
                     type="submit"
-                    aria-label="Subscribe"
+                    aria-label={t.subscribeAria || 'Subscribe'}
                     style={{
                       background: 'linear-gradient(135deg, #f58220 0%, #e06d10 100%)',
                       color: '#002b44',
@@ -236,7 +236,7 @@ export default function Footer() {
           <div style={{ display: 'flex', alignItems: 'center', gap: '20px', flexWrap: 'wrap' }}>
             <a href="#privacy" style={{ color: 'rgba(255, 255, 255, 0.7)', transition: 'color 0.2s' }} onMouseEnter={(e) => (e.target.style.color = '#7ef0a6')} onMouseLeave={(e) => (e.target.style.color = 'rgba(255, 255, 255, 0.7)')}>{t.privacyPolicy || 'Privacy Policy'}</a>
             <a href="#terms" style={{ color: 'rgba(255, 255, 255, 0.7)', transition: 'color 0.2s' }} onMouseEnter={(e) => (e.target.style.color = '#7ef0a6')} onMouseLeave={(e) => (e.target.style.color = 'rgba(255, 255, 255, 0.7)')}>{t.termsOfService || 'Terms & Conditions'}</a>
-            <a href="#hipaa" style={{ color: 'rgba(255, 255, 255, 0.7)', transition: 'color 0.2s' }} onMouseEnter={(e) => (e.target.style.color = '#7ef0a6')} onMouseLeave={(e) => (e.target.style.color = 'rgba(255, 255, 255, 0.7)')}>HIPAA Security</a>
+            <a href="#hipaa" style={{ color: 'rgba(255, 255, 255, 0.7)', transition: 'color 0.2s' }} onMouseEnter={(e) => (e.target.style.color = '#7ef0a6')} onMouseLeave={(e) => (e.target.style.color = 'rgba(255, 255, 255, 0.7)')}>{t.hipaaSecurity || 'HIPAA Security'}</a>
             <button
               type="button"
               onClick={() => {
@@ -267,7 +267,7 @@ export default function Footer() {
               }}
             >
               <ShieldCheck size={14} />
-              <span>Super Admin</span>
+              <span>{t.superAdminBtn || 'Super Admin'}</span>
             </button>
           </div>
         </div>

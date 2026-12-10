@@ -4,6 +4,7 @@ import Logo from '../components/Logo';
 import { useAuth } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
 import { useLanguage } from '../context/LanguageContext';
+import { AUTH_LOCALIZATION } from '../utils/publicPageLocalization';
 import {
   Eye,
   EyeOff,
@@ -86,7 +87,7 @@ const REGISTER_ROLES = [
 ];
 
 export default function Register() {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const location = useLocation();
   const navigate = useNavigate();
   const { register } = useAuth();
@@ -189,7 +190,11 @@ export default function Register() {
     setError('');
   };
 
-  const currentRoleObj = REGISTER_ROLES.find((r) => r.id === formData.role) || REGISTER_ROLES[0];
+  const rawRoleObj = REGISTER_ROLES.find((r) => r.id === formData.role) || REGISTER_ROLES[0];
+  const regAuthLoc = lang !== 'en' ? AUTH_LOCALIZATION[lang] : null;
+  const currentRoleObj = regAuthLoc?.registerRoles?.[rawRoleObj.id]
+    ? { ...rawRoleObj, ...regAuthLoc.registerRoles[rawRoleObj.id] }
+    : rawRoleObj;
   const isHospitalRole = formData.role === 'hospital_admin';
   const isLabRole = formData.role === 'lab_admin';
   const isPharmacyRole = formData.role === 'pharmacy_admin';
@@ -348,7 +353,7 @@ export default function Register() {
 
           <div style={{ textAlign: 'center', marginBottom: '24px' }}>
             <h1 style={{ fontSize: '26px', fontWeight: 800, color: '#1E293B', marginBottom: '6px' }}>
-              Create Your {currentRoleObj.label} Account
+              {lang !== 'en' ? currentRoleObj.title : `Create Your ${currentRoleObj.label} Account`}
             </h1>
             <p style={{ fontSize: '14px', color: '#64748B' }}>
               {currentRoleObj.desc}
@@ -388,9 +393,13 @@ export default function Register() {
                 <ShieldCheck size={24} color="#0284C7" style={{ flexShrink: 0, marginTop: '2px' }} />
                 <div style={{ flex: 1, fontSize: '13px', color: '#0369A1', lineHeight: 1.5 }}>
                   <div style={{ fontWeight: 800, fontSize: '14px', marginBottom: '4px', color: '#0C4A6E' }}>
-                    Super Admin Approval Required
+                    {regAuthLoc?.registerUi?.approvalRequired || 'Super Admin Approval Required'}
                   </div>
-                  When your hospital registers, the request is sent directly to the <strong>Super Admin Panel</strong> for approval. Once approved by the Super Admin, your account will be activated and you can log in to open your hospital dashboard.
+                  {regAuthLoc?.registerUi?.approvalDesc || (
+                    <>
+                      When your hospital registers, the request is sent directly to the <strong>Super Admin Panel</strong> for approval. Once approved by the Super Admin, your account will be activated and you can log in to open your hospital dashboard.
+                    </>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -412,7 +421,7 @@ export default function Register() {
                   }}
                   title="Auto-fill sample hospital data for testing"
                 >
-                  <Sparkles size={14} /> Fill Demo Hospital
+                  <Sparkles size={14} /> {regAuthLoc?.registerUi?.fillDemo || 'Fill Demo Hospital'}
                 </button>
               </div>
             )}
@@ -1051,7 +1060,7 @@ export default function Register() {
                 'Creating Account...'
               ) : (
                 <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}>
-                  Register as {currentRoleObj.label} <ArrowRight size={18} />
+                  {lang !== 'en' ? `${currentRoleObj.label} — ${t.signUp || 'नोंदणी करा'}` : `Register as ${currentRoleObj.label}`} <ArrowRight size={18} />
                 </span>
               )}
             </button>
@@ -1068,7 +1077,7 @@ export default function Register() {
               color: '#64748B',
             }}
           >
-            {t.alreadyHaveAccount || 'Already have an account?'}
+            {t.alreadyHaveAccount || regAuthLoc?.registerUi?.alreadyHaveAccount || 'Already have an account?'}
             <Link
               to={`/login?role=${formData.role === 'hospital_admin' ? 'hospital' : formData.role === 'lab_admin' ? 'lab' : formData.role === 'pharmacy_admin' ? 'pharmacy' : formData.role}`}
               style={{
@@ -1078,7 +1087,7 @@ export default function Register() {
                 marginLeft: '6px',
               }}
             >
-              {t.signInHere || 'Sign In Here'}
+              {t.signInHere || regAuthLoc?.registerUi?.signInHere || 'Sign In Here'}
             </Link>
           </div>
         </div>

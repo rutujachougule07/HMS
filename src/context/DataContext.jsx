@@ -1,4 +1,18 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
+import { auth } from '../firebase';
+import {
+  saveInquiryToFirestore,
+  hydrateAuthenticatedFromFirestore,
+} from '../services/firestoreSync';
+import { useAuth } from './AuthContext';
+import {
+  isDemoPatientAccount,
+  loadScopedSlice,
+  matchesPatient,
+  mergeScopedSliceIntoStorage,
+  readStorageArraySafe,
+  sanitizeScopeKey,
+} from '../utils/accountScope';
 import {
   INITIAL_APPOINTMENTS,
   INITIAL_MEDICAL_RECORDS,
@@ -9,150 +23,440 @@ import {
   DOCTORS,
 } from '../data/mockData';
 import {
+  getMergedAllAppointments,
   upsertAppointmentAcrossStores,
   patchAppointmentAcrossStores,
 } from '../utils/appointmentSync';
 
 const DataContext = createContext(null);
 
+const getPatientStamp = (patientOwner) => {
+  if (!patientOwner) return {};
+  const ownerUid = patientOwner.uid || auth.currentUser?.uid;
+  return {
+    ...(ownerUid ? { uid: ownerUid, patientUid: ownerUid } : {}),
+    patientId: patientOwner.patientId || patientOwner.id || '',
+    patientName: patientOwner.fullName || patientOwner.name || '',
+    patientEmail: patientOwner.email || '',
+  };
+};
+
+const matchesPatientOrder = (ord, patientOwner) => {
+  if (!ord || !patientOwner) return false;
+  if (matchesPatient(ord, patientOwner)) return true;
+  const ordPatId = String(ord.patientId || '').trim().toUpperCase();
+  const ownerName = String(patientOwner.fullName || patientOwner.name || '').trim().toLowerCase();
+  const ordName = String(ord.patientName || '').trim().toLowerCase();
+  return ordPatId === 'INO-PATIENT' && Boolean(ownerName) && ordName === ownerName;
+};
+
+const loadAllPatientData = (patientOwner, scopeKey) => {
+  if (!patientOwner) {
+    return {
+      scope: scopeKey,
+      appointments: [],
+      medicalRecords: [],
+      prescriptions: [],
+      pharmacyOrders: [],
+      labReports: [],
+      labBookings: [],
+      payments: [],
+      notifications: [],
+    };
+  }
+  const stamp = getPatientStamp(patientOwner);
+  const isDemo = isDemoPatientAccount(patientOwner);
+
+  const directAppointments = loadScopedSlice({
+    storageKey: 'inocare_appointments',
+    owner: patientOwner,
+    matchesFn: matchesPatient,
+    isDemo,
+    demoFallback: INITIAL_APPOINTMENTS,
+    stampFields: stamp,
+    seedId: `pat_apt_${scopeKey}`,
+  });
+
+  // Merge latest statuses from cross-portal appointment stores (doctor / hospital / admin)
+  const mergedCrossPortal = getMergedAllAppointments().filter((a) => matchesPatient(a, patientOwner));
+  const mergedAptMap = new Map();
+  directAppointments.forEach((a) => {
+    if (a && a.id) mergedAptMap.set(a.id, a);
+  });
+  mergedCrossPortal.forEach((a) => {
+    if (!a || !a.id) return;
+    const prev = mergedAptMap.get(a.id);
+    mergedAptMap.set(a.id, prev ? { ...prev, ...a } : a);
+  });
+  const appointments = Array.from(mergedAptMap.values());
+
+  const medicalRecords = loadScopedSlice({
+    storageKey: 'inocare_records',
+    owner: patientOwner,
+    matchesFn: matchesPatient,
+    isDemo,
+    demoFallback: INITIAL_MEDICAL_RECORDS,
+    stampFields: stamp,
+    seedId: `pat_rec_${scopeKey}`,
+  });
+
+  const rawPrescriptions = loadScopedSlice({
+    storageKey: 'inocare_prescriptions',
+    owner: patientOwner,
+    matchesFn: matchesPatient,
+    isDemo,
+    demoFallback: INITIAL_PRESCRIPTIONS,
+    stampFields: stamp,
+    seedId: `pat_rx_${scopeKey}`,
+  });
+  const prescriptions = rawPrescriptions.filter((rx) => rx && rx.sentToPatient !== false);
+
+  const rawReports = loadScopedSlice({
+    storageKey: 'inocare_lab_reports',
+    owner: patientOwner,
+    matchesFn: matchesPatient,
+    isDemo,
+    demoFallback: INITIAL_LAB_REPORTS,
+    stampFields: stamp,
+    seedId: `pat_labrep_${scopeKey}`,
+  });
+  const labReports = rawReports.filter((r) => r && !r.deletedByPatient);
+
+  const labBookings = loadScopedSlice({
+    storageKey: 'inocare_lab_bookings',
+    owner: patientOwner,
+    matchesFn: matchesPatient,
+    isDemo: false,
+    demoFallback: [],
+    stampFields: stamp,
+  });
+
+  // Merge pharmacy orders across portal & admin stores for this patient
+  const orderMap = new Map();
+  readStorageArraySafe('inocare_admin_pharmacy_orders').forEach((o) => {
+    if (o && o.id) orderMap.set(o.id, o);
+  });
+  readStorageArraySafe('inocare_pharmacy_orders').forEach((o) => {
+    if (o && o.id) orderMap.set(o.id, { ...(orderMap.get(o.id) || {}), ...o });
+  });
+  const pharmacyOrders = Array.from(orderMap.values()).filter((o) =>
+    matchesPatientOrder(o, patientOwner)
+  );
+
+  const payments = loadScopedSlice({
+    storageKey: 'inocare_payments',
+    owner: patientOwner,
+    matchesFn: matchesPatient,
+    isDemo,
+    demoFallback: INITIAL_PAYMENTS,
+    stampFields: stamp,
+    seedId: `pat_pay_${scopeKey}`,
+  });
+
+  const rawNotifications = loadScopedSlice({
+    storageKey: 'inocare_notifications',
+    owner: patientOwner,
+    matchesFn: matchesPatient,
+    isDemo,
+    demoFallback: INITIAL_NOTIFICATIONS,
+    stampFields: stamp,
+    seedId: `pat_notif_${scopeKey}`,
+  });
+
+  // Backfill confirmation/report notifications for already-confirmed appointments or lab tests
+  const existingNotifs = [...rawNotifications];
+  const synthesized = [];
+
+  for (const apt of appointments) {
+    if (!apt || !apt.id) continue;
+    const statusLower = String(apt.status || '').toLowerCase();
+    if (statusLower !== 'confirmed' && statusLower !== 'rescheduled') continue;
+    const deterministicId = `notif-apt-confirmed-${apt.id}`;
+    const alreadyExists = existingNotifs.some(
+      (n) =>
+        n &&
+        (n.id === deterministicId ||
+          n.appointmentId === apt.id ||
+          (n.type === 'appointment' && String(n.title || '').toLowerCase().includes('confirmed') && apt.doctorName && String(n.description || '').includes(apt.doctorName)))
+    );
+    if (!alreadyExists) {
+      const docName = apt.doctorName || 'Your Doctor';
+      const aptDate = apt.appointmentDate || apt.date || '';
+      const aptTime = apt.timeSlot || apt.time || '';
+      const desc = `Your appointment with ${docName}${aptDate ? ` on ${aptDate}` : ''}${aptTime ? ` at ${aptTime}` : ''} has been confirmed.`;
+      synthesized.push({
+        id: deterministicId,
+        ...stamp,
+        appointmentId: apt.id,
+        title: 'Appointment Confirmed by Doctor',
+        description: desc,
+        message: desc,
+        time: 'Confirmed',
+        type: 'appointment',
+        link: '/dashboard/appointments',
+        read: false,
+      });
+    }
+  }
+
+  for (const bk of labBookings) {
+    if (!bk || !bk.id) continue;
+    const bkStatus = String(bk.bookingStatus || bk.status || '').toLowerCase();
+    if (bkStatus !== 'confirmed') continue;
+    const deterministicId = `notif-lab-confirmed-${bk.id}`;
+    const alreadyExists = existingNotifs.some(
+      (n) =>
+        n &&
+        (n.id === deterministicId ||
+          n.bookingId === bk.id ||
+          (n.type === 'lab' && String(n.title || '').toLowerCase().includes('confirmed') && bk.testName && String(n.description || '').includes(bk.testName)))
+    );
+    if (!alreadyExists) {
+      const labName = bk.labName || 'Diagnostic Laboratory';
+      const testName = bk.testName || 'Lab Test';
+      const dateStr = bk.appointmentDate || bk.bookingDate || '';
+      const timeSlot = bk.timeSlot || '';
+      const desc = `Your ${testName} booking at ${labName}${dateStr ? ` on ${dateStr}` : ''}${timeSlot ? ` (${timeSlot})` : ''} has been confirmed.`;
+      synthesized.push({
+        id: deterministicId,
+        ...stamp,
+        bookingId: bk.id,
+        title: 'Lab Test Booking Confirmed',
+        description: desc,
+        message: desc,
+        time: 'Confirmed',
+        type: 'lab',
+        link: '/dashboard/lab-reports',
+        read: false,
+      });
+    }
+  }
+
+  for (const rep of labReports) {
+    if (!rep || !rep.id) continue;
+    const repStatus = String(rep.status || '').toLowerCase();
+    if (!['published', 'completed', 'uploaded'].includes(repStatus)) continue;
+    const deterministicId = `notif-lab-report-${rep.id}`;
+    const alreadyExists = existingNotifs.some(
+      (n) =>
+        n &&
+        (n.id === deterministicId ||
+          (n.type === 'lab' && String(n.title || '').toLowerCase().includes('report') && rep.testName && String(n.description || '').includes(rep.testName)))
+    );
+    if (!alreadyExists) {
+      const labName = rep.labName || rep.laboratory || 'Diagnostic Laboratory';
+      const desc = `Your ${rep.testName || 'diagnostic'} report from ${labName} is ready to view & download.`;
+      synthesized.push({
+        id: deterministicId,
+        ...stamp,
+        title: 'Diagnostic Lab Report Published',
+        description: desc,
+        message: desc,
+        time: rep.uploadDate || 'Ready',
+        type: 'lab',
+        link: '/dashboard/lab-reports',
+        read: false,
+      });
+    }
+  }
+
+  for (const rx of prescriptions) {
+    if (!rx || !rx.id) continue;
+    const rxCode = rx.prescriptionId || rx.rxNumber || rx.id;
+    const deterministicId = `notif-rx-${rx.id}`;
+    const alreadyExists = existingNotifs.some(
+      (n) =>
+        n &&
+        (n.id === deterministicId ||
+          n.prescriptionId === rxCode ||
+          (n.type === 'prescription' && rxCode && String(n.title || '').includes(rxCode)))
+    );
+    if (!alreadyExists) {
+      const docName = rx.doctorName || 'Your Doctor';
+      const medList = Array.isArray(rx.medications)
+        ? rx.medications
+        : Array.isArray(rx.medicines)
+        ? rx.medicines
+        : [];
+      const desc = `${docName} sent a digital prescription${rx.diagnosis ? ` for ${rx.diagnosis}` : ''}${medList.length ? ` (${medList.length} medicine${medList.length > 1 ? 's' : ''})` : ''} to your dashboard.`;
+      synthesized.push({
+        id: deterministicId,
+        ...stamp,
+        prescriptionId: rxCode,
+        title: `New Digital Prescription (${rxCode})`,
+        description: desc,
+        message: desc,
+        time: rx.date || 'New',
+        type: 'prescription',
+        link: '/dashboard/prescriptions',
+        read: false,
+      });
+    }
+  }
+
+  for (const ord of pharmacyOrders) {
+    if (!ord || !ord.id) continue;
+    const st = String(ord.status || '');
+    const stLower = st.toLowerCase();
+    if (!['confirmed', 'verified', 'processing', 'ready for delivery', 'out for delivery', 'delivered'].includes(stLower)) {
+      continue;
+    }
+    const statusSlug = stLower.replace(/[^a-z0-9]+/g, '-');
+    const deterministicId = `notif-pharma-${statusSlug}-${ord.id}`;
+    const alreadyExists = existingNotifs.some(
+      (n) =>
+        n &&
+        (n.id === deterministicId ||
+          (n.type === 'pharmacy' && n.orderId === ord.id && String(n.title || '').toLowerCase().includes(stLower)))
+    );
+    if (!alreadyExists) {
+      const pharmaName = ord.pharmacyName || 'INOCARE Pharmacy';
+      const medCount = Array.isArray(ord.medicines) ? ord.medicines.length : 0;
+      const title =
+        stLower === 'confirmed'
+          ? `Prescription Order Confirmed (${ord.id})`
+          : stLower === 'verified'
+          ? `Prescription Verified (${ord.id})`
+          : `Pharmacy Order ${st} (${ord.id})`;
+      const desc = `${pharmaName} marked your prescription order (${medCount} item${medCount === 1 ? '' : 's'}) as ${st}.`;
+      synthesized.push({
+        id: deterministicId,
+        ...stamp,
+        orderId: ord.id,
+        pharmacyName: pharmaName,
+        title,
+        description: desc,
+        message: desc,
+        time: ord.orderDate || st,
+        type: 'pharmacy',
+        link: '/dashboard/prescriptions',
+        tab: 'orders',
+        read: false,
+      });
+    }
+  }
+
+  const notifications = [...synthesized, ...existingNotifs];
+
+  return {
+    scope: scopeKey,
+    appointments,
+    medicalRecords,
+    prescriptions,
+    pharmacyOrders,
+    labReports,
+    labBookings,
+    payments,
+    notifications,
+  };
+};
+
 export const DataProvider = ({ children }) => {
-  // Appointments state with local persistence
-  const [appointments, setAppointments] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_appointments');
-      return saved ? JSON.parse(saved) : INITIAL_APPOINTMENTS;
-    } catch {
-      return INITIAL_APPOINTMENTS;
-    }
-  });
+  const { user } = useAuth();
 
-  // Medical records
-  const [medicalRecords, setMedicalRecords] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_records');
-      return saved ? JSON.parse(saved) : INITIAL_MEDICAL_RECORDS;
-    } catch {
-      return INITIAL_MEDICAL_RECORDS;
-    }
-  });
+  const patientOwner = useMemo(() => {
+    if (!user) return null;
+    if (!user.role || user.role === 'patient') return user;
+    return null;
+  }, [user]);
 
-  // Prescriptions
-  const [prescriptions, setPrescriptions] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_prescriptions');
-      return saved ? JSON.parse(saved) : INITIAL_PRESCRIPTIONS;
-    } catch {
-      return INITIAL_PRESCRIPTIONS;
-    }
-  });
+  const patientScopeKey = useMemo(() => {
+    if (!patientOwner) return 'guest';
+    return sanitizeScopeKey(
+      patientOwner.uid || patientOwner.id || patientOwner.patientId || patientOwner.email
+    );
+  }, [patientOwner]);
 
-  // Lab reports (exclude reports deleted by patient)
-  const [labReports, setLabReports] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_lab_reports');
-      const list = saved ? JSON.parse(saved) : INITIAL_LAB_REPORTS;
-      return Array.isArray(list) ? list.filter((r) => r && !r.deletedByPatient) : INITIAL_LAB_REPORTS;
-    } catch {
-      return INITIAL_LAB_REPORTS;
-    }
-  });
+  const patientStamp = useMemo(() => getPatientStamp(patientOwner), [patientOwner]);
 
-  // Lab test bookings (synced with Lab Portal & Super Admin)
-  const [labBookings, setLabBookings] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_lab_bookings');
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [patientState, setPatientState] = useState(() =>
+    loadAllPatientData(patientOwner, patientScopeKey)
+  );
 
+  // Reload isolated data whenever the logged-in patient changes
   useEffect(() => {
-    const syncBookings = () => {
-      try {
-        const saved = localStorage.getItem('inocare_lab_bookings');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed)) {
-            setLabBookings((prev) => (JSON.stringify(prev) === saved ? prev : parsed));
-          }
-        }
-      } catch {}
-    };
-    const syncReports = () => {
-      try {
-        const saved = localStorage.getItem('inocare_lab_reports');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed)) {
-            const visibleForPatient = parsed.filter((r) => r && !r.deletedByPatient);
-            const serialized = JSON.stringify(visibleForPatient);
-            setLabReports((prev) => (JSON.stringify(prev) === serialized ? prev : visibleForPatient));
-          }
-        }
-      } catch {}
-    };
-    const syncNotifications = () => {
-      try {
-        const saved = localStorage.getItem('inocare_notifications');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed)) {
-            setNotifications((prev) => (JSON.stringify(prev) === saved ? prev : parsed));
-          }
-        }
-      } catch {}
-    };
-    const syncAppointments = () => {
-      try {
-        const saved = localStorage.getItem('inocare_appointments');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed)) {
-            setAppointments((prev) => (JSON.stringify(prev) === saved ? prev : parsed));
-          }
-        }
-      } catch {}
-    };
-    const handleStorage = (e) => {
-      if (e.key === 'inocare_lab_bookings') syncBookings();
-      if (e.key === 'inocare_lab_reports') syncReports();
-      if (e.key === 'inocare_notifications') syncNotifications();
-      if (e.key === 'inocare_appointments') syncAppointments();
-    };
-    window.addEventListener('storage', handleStorage);
-    window.addEventListener('inocare_lab_bookings_updated', syncBookings);
-    window.addEventListener('inocare_lab_reports_updated', syncReports);
-    window.addEventListener('inocare_notifications_updated', syncNotifications);
-    window.addEventListener('inocare_appointments_updated', syncAppointments);
-    return () => {
-      window.removeEventListener('storage', handleStorage);
-      window.removeEventListener('inocare_lab_bookings_updated', syncBookings);
-      window.removeEventListener('inocare_lab_reports_updated', syncReports);
-      window.removeEventListener('inocare_notifications_updated', syncNotifications);
-      window.removeEventListener('inocare_appointments_updated', syncAppointments);
-    };
+    setPatientState(loadAllPatientData(patientOwner, patientScopeKey));
+  }, [patientOwner, patientScopeKey]);
+
+  const {
+    appointments,
+    medicalRecords,
+    prescriptions,
+    pharmacyOrders = [],
+    labReports,
+    labBookings,
+    payments,
+    notifications,
+  } = patientState;
+
+  const updateSlice = useCallback((key, updater) => {
+    setPatientState((prev) => {
+      const currentSlice = prev[key] || [];
+      const nextSlice = typeof updater === 'function' ? updater(currentSlice) : updater;
+      return { ...prev, [key]: nextSlice };
+    });
   }, []);
 
-  // Payments & Invoices
-  const [payments, setPayments] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_payments');
-      return saved ? JSON.parse(saved) : INITIAL_PAYMENTS;
-    } catch {
-      return INITIAL_PAYMENTS;
-    }
-  });
+  // Sync cross-portal updates (appointments, lab bookings, lab reports, notifications, prescriptions)
+  useEffect(() => {
+    if (!patientOwner) return;
 
-  // Notifications
-  const [notifications, setNotifications] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_notifications');
-      return saved ? JSON.parse(saved) : INITIAL_NOTIFICATIONS;
-    } catch {
-      return INITIAL_NOTIFICATIONS;
+    const refreshAll = () => {
+      setPatientState((prev) => {
+        const fresh = loadAllPatientData(patientOwner, patientScopeKey);
+        return JSON.stringify(prev) === JSON.stringify(fresh) ? prev : fresh;
+      });
+    };
+
+    const handleStorage = (e) => {
+      if (
+        e.key === 'inocare_lab_bookings' ||
+        e.key === 'inocare_lab_reports' ||
+        e.key === 'inocare_notifications' ||
+        e.key === 'inocare_appointments' ||
+        e.key === 'inocare_prescriptions' ||
+        e.key === 'inocare_pharmacy_orders' ||
+        e.key === 'inocare_admin_pharmacy_orders' ||
+        e.key === 'inocare_records' ||
+        e.key === 'inocare_payments'
+      ) {
+        refreshAll();
+      }
+    };
+    const handleFocusRefresh = () => {
+      if (auth.currentUser) {
+        hydrateAuthenticatedFromFirestore(auth.currentUser)
+          .then(refreshAll)
+          .catch(() => refreshAll());
+      } else {
+        refreshAll();
+      }
+    };
+    if (auth.currentUser) {
+      hydrateAuthenticatedFromFirestore(auth.currentUser)
+        .then(refreshAll)
+        .catch(() => {});
     }
-  });
+
+    window.addEventListener('storage', handleStorage);
+    window.addEventListener('focus', handleFocusRefresh);
+    window.addEventListener('inocare_lab_bookings_updated', refreshAll);
+    window.addEventListener('inocare_lab_reports_updated', refreshAll);
+    window.addEventListener('inocare_notifications_updated', refreshAll);
+    window.addEventListener('inocare_appointments_updated', refreshAll);
+    window.addEventListener('inocare_prescriptions_updated', refreshAll);
+    window.addEventListener('inocare_pharmacy_orders_updated', refreshAll);
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+      window.removeEventListener('focus', handleFocusRefresh);
+      window.removeEventListener('inocare_lab_bookings_updated', refreshAll);
+      window.removeEventListener('inocare_lab_reports_updated', refreshAll);
+      window.removeEventListener('inocare_notifications_updated', refreshAll);
+      window.removeEventListener('inocare_appointments_updated', refreshAll);
+      window.removeEventListener('inocare_prescriptions_updated', refreshAll);
+      window.removeEventListener('inocare_pharmacy_orders_updated', refreshAll);
+    };
+  }, [patientOwner, patientScopeKey]);
 
   // Toast Notification state
   const [toast, setToast] = useState({ visible: false, message: '', type: 'success' });
@@ -160,26 +464,54 @@ export const DataProvider = ({ children }) => {
   const showToast = (message, type = 'success') => {
     setToast({ visible: true, message, type });
     setTimeout(() => {
-      setToast({ visible: false, message: '', type: 'success' });
+      setToast({ visible: false, message, type: 'success' });
     }, 4000);
   };
 
-  // Sync to localStorage
+  // Persist ONLY this patient's slice into shared stores when state matches active scope
   useEffect(() => {
-    localStorage.setItem('inocare_appointments', JSON.stringify(appointments));
-  }, [appointments]);
+    if (!patientOwner || patientState.scope !== patientScopeKey) return;
+    mergeScopedSliceIntoStorage({
+      storageKey: 'inocare_appointments',
+      ownSlice: appointments,
+      owner: patientOwner,
+      matchesFn: matchesPatient,
+      stampFields: patientStamp,
+    });
+  }, [appointments, patientOwner, patientScopeKey, patientState.scope, patientStamp]);
 
   useEffect(() => {
-    localStorage.setItem('inocare_records', JSON.stringify(medicalRecords));
-  }, [medicalRecords]);
+    if (!patientOwner || patientState.scope !== patientScopeKey) return;
+    mergeScopedSliceIntoStorage({
+      storageKey: 'inocare_records',
+      ownSlice: medicalRecords,
+      owner: patientOwner,
+      matchesFn: matchesPatient,
+      stampFields: patientStamp,
+    });
+  }, [medicalRecords, patientOwner, patientScopeKey, patientState.scope, patientStamp]);
 
   useEffect(() => {
-    localStorage.setItem('inocare_payments', JSON.stringify(payments));
-  }, [payments]);
+    if (!patientOwner || patientState.scope !== patientScopeKey) return;
+    mergeScopedSliceIntoStorage({
+      storageKey: 'inocare_payments',
+      ownSlice: payments,
+      owner: patientOwner,
+      matchesFn: matchesPatient,
+      stampFields: patientStamp,
+    });
+  }, [payments, patientOwner, patientScopeKey, patientState.scope, patientStamp]);
 
   useEffect(() => {
-    localStorage.setItem('inocare_notifications', JSON.stringify(notifications));
-  }, [notifications]);
+    if (!patientOwner || patientState.scope !== patientScopeKey) return;
+    mergeScopedSliceIntoStorage({
+      storageKey: 'inocare_notifications',
+      ownSlice: notifications,
+      owner: patientOwner,
+      matchesFn: matchesPatient,
+      stampFields: patientStamp,
+    });
+  }, [notifications, patientOwner, patientScopeKey, patientState.scope, patientStamp]);
 
   // Appointment actions
   const bookAppointment = (data) => {
@@ -197,14 +529,18 @@ export const DataProvider = ({ children }) => {
         image: data.doctorImage || 'https://images.unsplash.com/photo-1559839734-2b71ea197ec2?auto=format&fit=crop&q=80&w=400',
       };
 
-    let currentUser = null;
-    try {
-      const savedUser = sessionStorage.getItem('inocare_user');
-      if (savedUser) currentUser = JSON.parse(savedUser);
-    } catch {}
+    let currentUser = patientOwner;
+    if (!currentUser) {
+      try {
+        const savedUser = sessionStorage.getItem('inocare_user');
+        if (savedUser) currentUser = JSON.parse(savedUser);
+      } catch {}
+    }
 
+    const ownerUid = auth.currentUser?.uid || currentUser?.uid;
     const newAppointment = {
       id: data.id || `apt-${Date.now().toString().slice(-4)}`,
+      ...(ownerUid ? { uid: ownerUid, patientUid: ownerUid } : {}),
       doctorId: data.doctorId || doctor.id,
       doctorName: doctor.name,
       doctorEmail: doctor.email || '',
@@ -213,6 +549,7 @@ export const DataProvider = ({ children }) => {
       doctorImage: doctor.image,
       patientId: data.patientId || currentUser?.patientId || currentUser?.id || 'INO-PAT-1082',
       patientName: data.patientName || currentUser?.fullName || currentUser?.name || 'Registered Patient',
+      patientEmail: data.patientEmail || currentUser?.email || '',
       patientPhone: data.patientPhone || currentUser?.phone || '+91 98220 00111',
       hospitalId: data.hospitalId || doctor.hospitalId || '',
       hospitalName: data.hospitalName || doctor.hospitalName || doctor.hospital || 'INOCARE Central Pavilion',
@@ -228,7 +565,7 @@ export const DataProvider = ({ children }) => {
       symptoms: data.symptoms || 'General clinical consultation',
     };
 
-    setAppointments((prev) => [newAppointment, ...prev]);
+    updateSlice('appointments', (prev) => [newAppointment, ...prev]);
 
     upsertAppointmentAcrossStores(newAppointment);
 
@@ -248,23 +585,28 @@ export const DataProvider = ({ children }) => {
       window.dispatchEvent(new Event('inocare_admin_notifications_updated'));
     } catch {}
 
-    // Also trigger notification
+    // Also trigger notification for this patient
+    const isPendingApproval = String(newAppointment.status || '').toLowerCase() === 'pending';
     const newNotif = {
       id: `notif-${Date.now()}`,
-      title: 'Appointment Booked Successfully',
-      description: `Confirmed with ${doctor.name} on ${data.date} at ${data.timeSlot || '10:00 AM'}.`,
+      ...patientStamp,
+      title: isPendingApproval ? 'Appointment Request Submitted' : 'Appointment Booked Successfully',
+      description: isPendingApproval
+        ? `Request sent to ${doctor.name} for ${data.date} at ${data.timeSlot || '10:00 AM'}. Awaiting doctor confirmation.`
+        : `Confirmed with ${doctor.name} on ${data.date} at ${data.timeSlot || '10:00 AM'}.`,
       time: 'Just now',
       type: 'appointment',
+      link: '/dashboard/appointments',
       read: false,
     };
-    setNotifications((prev) => [newNotif, ...prev]);
+    updateSlice('notifications', (prev) => [newNotif, ...prev]);
 
     showToast(`Appointment booked successfully with ${doctor.name}!`, 'success');
     return newAppointment;
   };
 
   const cancelAppointment = (appointmentId) => {
-    setAppointments((prev) =>
+    updateSlice('appointments', (prev) =>
       prev.map((apt) =>
         apt.id === appointmentId ? { ...apt, status: 'Cancelled' } : apt
       )
@@ -274,7 +616,7 @@ export const DataProvider = ({ children }) => {
   };
 
   const rescheduleAppointment = (appointmentId, newDate, newTime) => {
-    setAppointments((prev) =>
+    updateSlice('appointments', (prev) =>
       prev.map((apt) =>
         apt.id === appointmentId
           ? { ...apt, date: newDate, appointmentDate: newDate, time: newTime, timeSlot: newTime, status: 'Upcoming' }
@@ -293,8 +635,11 @@ export const DataProvider = ({ children }) => {
 
   // Add Medical Record
   const addMedicalRecord = (recordData) => {
+    const ownerUid = auth.currentUser?.uid || patientOwner?.uid;
     const newRecord = {
       id: `rec-${Date.now().toString().slice(-4)}`,
+      ...patientStamp,
+      ...(ownerUid ? { uid: ownerUid, patientUid: ownerUid } : {}),
       title: recordData.title,
       doctor: recordData.doctor || 'Dr. Self / External Lab',
       department: recordData.department || 'Diagnostics',
@@ -305,46 +650,47 @@ export const DataProvider = ({ children }) => {
       summary: recordData.summary || 'Patient uploaded medical record document.',
     };
 
-    setMedicalRecords((prev) => [newRecord, ...prev]);
+    updateSlice('medicalRecords', (prev) => [newRecord, ...prev]);
     showToast('Medical record uploaded and encrypted securely.', 'success');
   };
 
   const deleteMedicalRecord = (recordId) => {
-    setMedicalRecords((prev) => {
-      const next = prev.filter((r) => r.id !== recordId);
-      try {
-        localStorage.setItem('inocare_records', JSON.stringify(next));
-      } catch {}
-      return next;
-    });
+    updateSlice('medicalRecords', (prev) => prev.filter((r) => r.id !== recordId));
     showToast('Medical record deleted.', 'info');
   };
 
   // Book Laboratory Test (Syncs to Lab Portal & Super Admin)
   const bookLabTest = (bookingData) => {
-    let currentUser = null;
-    try {
-      const savedUser = sessionStorage.getItem('inocare_user');
-      if (savedUser) currentUser = JSON.parse(savedUser);
-    } catch {}
+    let currentUser = patientOwner;
+    if (!currentUser) {
+      try {
+        const savedUser = sessionStorage.getItem('inocare_user');
+        if (savedUser) currentUser = JSON.parse(savedUser);
+      } catch {}
+    }
 
     const todayStr = new Date().toISOString().split('T')[0];
     const patientName = bookingData.patientName || currentUser?.fullName || currentUser?.name || 'Registered Patient';
     const patientId = bookingData.patientId || currentUser?.patientId || currentUser?.id || 'INO-PAT-1082';
+    const patientEmail = bookingData.patientEmail || currentUser?.email || '';
     const contact = bookingData.contact || currentUser?.phone || '+91 98220 00111';
     const amount = Number(bookingData.amount) || 500;
     const collectionType = bookingData.bookingType || 'Walk-in Lab Visit';
 
+    const ownerUid = auth.currentUser?.uid || currentUser?.uid;
     const newBooking = {
       id: `BK-${Math.floor(1000 + Math.random() * 9000)}`,
+      ...(ownerUid ? { uid: ownerUid, patientUid: ownerUid } : {}),
       patientId,
       patientName,
+      patientEmail,
       patientAge: currentUser?.age || 32,
       patientGender: currentUser?.gender || 'Not specified',
       contact,
       patientPhone: contact,
       labId: bookingData.labId || '',
       labName: bookingData.labName || 'Diagnostic Laboratory',
+      labEmail: bookingData.labEmail || '',
       testId: bookingData.testId || '',
       testName: bookingData.testName,
       testCategory: bookingData.testCategory || 'Pathology',
@@ -361,18 +707,27 @@ export const DataProvider = ({ children }) => {
       notes: bookingData.notes || '',
     };
 
-    setLabBookings((prev) => {
+    updateSlice('labBookings', (prev) => {
       const next = [newBooking, ...prev];
-      try {
-        localStorage.setItem('inocare_lab_bookings', JSON.stringify(next));
-      } catch {}
+      if (patientOwner) {
+        mergeScopedSliceIntoStorage({
+          storageKey: 'inocare_lab_bookings',
+          ownSlice: next,
+          owner: patientOwner,
+          matchesFn: matchesPatient,
+          stampFields: patientStamp,
+        });
+      }
       return next;
     });
 
     try {
       const adminSaved = localStorage.getItem('inocare_admin_lab_bookings');
       const adminList = adminSaved ? JSON.parse(adminSaved) : [];
-      localStorage.setItem('inocare_admin_lab_bookings', JSON.stringify([newBooking, ...(Array.isArray(adminList) ? adminList : [])]));
+      localStorage.setItem(
+        'inocare_admin_lab_bookings',
+        JSON.stringify([newBooking, ...(Array.isArray(adminList) ? adminList : [])])
+      );
     } catch {}
 
     try {
@@ -396,13 +751,14 @@ export const DataProvider = ({ children }) => {
 
     const newNotif = {
       id: `notif-${Date.now()}`,
+      ...patientStamp,
       title: 'Lab Test Booking Submitted',
       description: `${newBooking.testName} at ${newBooking.labName} scheduled for ${newBooking.appointmentDate} (${newBooking.timeSlot}).`,
       time: 'Just now',
       type: 'lab',
       read: false,
     };
-    setNotifications((prev) => [newNotif, ...prev]);
+    updateSlice('notifications', (prev) => [newNotif, ...prev]);
 
     showToast(`Lab test "${newBooking.testName}" booked at ${newBooking.labName}!`, 'success');
     return newBooking;
@@ -421,16 +777,23 @@ export const DataProvider = ({ children }) => {
         window.dispatchEvent(new Event('inocare_lab_reports_updated'));
       }
     } catch {}
-    setLabReports((prev) => prev.filter((r) => r.id !== reportId));
+    updateSlice('labReports', (prev) => prev.filter((r) => r.id !== reportId));
     showToast('Diagnostic report removed from your records.', 'info');
   };
 
   // Pay Invoice
   const payInvoice = (invoiceId) => {
-    setPayments((prev) =>
+    const ownerUid = auth.currentUser?.uid || patientOwner?.uid;
+    updateSlice('payments', (prev) =>
       prev.map((pay) =>
         pay.id === invoiceId
-          ? { ...pay, status: 'Paid', receiptId: `REC-${Math.floor(100000 + Math.random() * 900000)}` }
+          ? {
+              ...pay,
+              ...patientStamp,
+              ...(ownerUid && !pay.uid ? { uid: ownerUid, patientUid: ownerUid } : {}),
+              status: 'Paid',
+              receiptId: `REC-${Math.floor(100000 + Math.random() * 900000)}`,
+            }
           : pay
       )
     );
@@ -453,13 +816,13 @@ export const DataProvider = ({ children }) => {
 
   // Notification actions
   const markNotificationAsRead = (notifId) => {
-    setNotifications((prev) =>
+    updateSlice('notifications', (prev) =>
       prev.map((n) => (n.id === notifId ? { ...n, read: true } : n))
     );
   };
 
   const markAllNotificationsAsRead = () => {
-    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+    updateSlice('notifications', (prev) => prev.map((n) => ({ ...n, read: true })));
     showToast('All notifications marked as read.', 'info');
   };
 
@@ -485,8 +848,10 @@ export const DataProvider = ({ children }) => {
         ' ' +
         now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
 
+      const ownerUid = auth.currentUser?.uid;
       const newInquiry = {
         id: `inq-${Date.now().toString().slice(-4)}`,
+        ...(ownerUid ? { uid: ownerUid } : {}),
         fullName: inquiryData.fullName || inquiryData.name || 'Anonymous Patient',
         email: inquiryData.email || 'patient@example.com',
         phone: inquiryData.phone || 'N/A',
@@ -502,6 +867,9 @@ export const DataProvider = ({ children }) => {
 
       const updated = [newInquiry, ...list];
       localStorage.setItem('inocare_admin_inquiries', JSON.stringify(updated));
+      saveInquiryToFirestore(newInquiry).catch((err) => {
+        console.warn('Could not save inquiry directly to Firestore:', err?.message || err);
+      });
       try {
         window.dispatchEvent(new CustomEvent('inocare_inquiry_added', { detail: newInquiry }));
       } catch {}
@@ -538,6 +906,7 @@ export const DataProvider = ({ children }) => {
         appointments,
         medicalRecords,
         prescriptions,
+        pharmacyOrders,
         labReports,
         labBookings,
         payments,

@@ -3,6 +3,7 @@ import { Link, useOutletContext } from 'react-router-dom';
 import { useLanguage } from '../context/LanguageContext';
 import { useAdmin } from '../admin/context/AdminContext';
 import { INITIAL_ABOUT_CONTENT } from '../admin/data/adminMockData';
+import { ABOUT_LOCALIZATION } from '../utils/publicPageLocalization';
 import {
   ShieldCheck,
   CheckCircle2,
@@ -35,7 +36,8 @@ const PILLAR_ICON_MAP = {
 };
 
 export default function About() {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
+  const loc = lang !== 'en' ? ABOUT_LOCALIZATION[lang] : null;
   const adminCtx = useAdmin();
   const dynamicAbout = {
     ...INITIAL_ABOUT_CONTENT,
@@ -91,29 +93,39 @@ export default function About() {
     },
   ];
 
-  const leadershipTeam =
+  const rawLeadershipTeam =
     dynamicAbout?.leadershipTeam && dynamicAbout.leadershipTeam.length > 0
       ? dynamicAbout.leadershipTeam
       : fallbackLeadershipTeam;
 
-  const milestones =
+  const leadershipTeam = rawLeadershipTeam.map((leader, idx) =>
+    loc?.leadershipTeam?.[idx] ? { ...leader, ...loc.leadershipTeam[idx] } : leader
+  );
+
+  const rawMilestones =
     Array.isArray(dynamicAbout?.milestones) && dynamicAbout.milestones.length > 0
       ? dynamicAbout.milestones
       : INITIAL_ABOUT_CONTENT.milestones;
+
+  const milestones = rawMilestones.map((m, idx) =>
+    loc?.milestones?.[idx] ? { ...m, ...loc.milestones[idx] } : m
+  );
 
   const pillars = (
     Array.isArray(dynamicAbout?.missionPillars) && dynamicAbout.missionPillars.length > 0
       ? dynamicAbout.missionPillars
       : INITIAL_ABOUT_CONTENT.missionPillars
-  ).map((p) => ({
+  ).map((p, idx) => ({
     ...p,
+    ...(loc?.pillars?.[idx] || {}),
     icon: p.icon || PILLAR_ICON_MAP[p.iconName] || HeartPulse,
   }));
 
   const missionBadges =
-    Array.isArray(dynamicAbout?.missionBadges) && dynamicAbout.missionBadges.length > 0
+    loc?.missionBadges ||
+    (Array.isArray(dynamicAbout?.missionBadges) && dynamicAbout.missionBadges.length > 0
       ? dynamicAbout.missionBadges
-      : INITIAL_ABOUT_CONTENT.missionBadges;
+      : INITIAL_ABOUT_CONTENT.missionBadges);
 
   return (
     <div style={{ backgroundColor: '#f4fbf9', minHeight: '100vh', paddingBottom: '90px' }}>
@@ -192,7 +204,7 @@ export default function About() {
               }}
             >
               <Sparkles size={14} />
-              <span>{dynamicAbout.heroBadge || t.aboutBadge || 'ABOUT INOCARE 360 HEALTHCARE ECOSYSTEM'}</span>
+              <span>{loc?.heroBadge || dynamicAbout.heroBadge || t.aboutBadge || 'ABOUT INOCARE 360 HEALTHCARE ECOSYSTEM'}</span>
             </div>
 
             <h1
@@ -206,7 +218,7 @@ export default function About() {
                 letterSpacing: '-0.01em',
               }}
             >
-              {dynamicAbout.heroTitle || t.aboutHeading || 'Transforming Healthcare with Excellence, Empathy & Innovation'}
+              {loc?.heroTitle || dynamicAbout.heroTitle || t.aboutHeading || 'Transforming Healthcare with Excellence, Empathy & Innovation'}
             </h1>
 
             <p
@@ -217,7 +229,7 @@ export default function About() {
                 marginBottom: '32px',
               }}
             >
-              {dynamicAbout.heroSubtitle || t.aboutSubheading || 'Founded with the conviction that high-quality, compassionate clinical care should be accessible to everyone, everywhere. INOCARE 360 integrates 30+ medical specialties, accredited laboratories, and digital health records into one cohesive patient-first ecosystem.'}
+              {loc?.heroSubtitle || dynamicAbout.heroSubtitle || t.aboutSubheading || 'Founded with the conviction that high-quality, compassionate clinical care should be accessible to everyone, everywhere. INOCARE 360 integrates 30+ medical specialties, accredited laboratories, and digital health records into one cohesive patient-first ecosystem.'}
             </p>
 
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '14px' }}>
@@ -228,7 +240,7 @@ export default function About() {
                 style={{ minHeight: '48px', padding: '0 26px', fontSize: '15px' }}
               >
                 <Calendar size={18} />
-                <span>{dynamicAbout.primaryCtaText || t.bookAppointment || 'Book Appointment'}</span>
+                <span>{loc?.primaryCtaText || dynamicAbout.primaryCtaText || t.bookAppointment || 'Book Appointment'}</span>
               </button>
 
               <Link
@@ -241,7 +253,7 @@ export default function About() {
                 }}
               >
                 <Users size={18} color="#ffa94d" />
-                <span>{dynamicAbout.secondaryCtaText || t.specialistDoctors || 'Our Specialist Doctors'}</span>
+                <span>{loc?.secondaryCtaText || dynamicAbout.secondaryCtaText || t.specialistDoctors || 'Our Specialist Doctors'}</span>
               </Link>
             </div>
           </div>
@@ -269,7 +281,7 @@ export default function About() {
                 {dynamicAbout.stat1Number || '250+'}
               </div>
               <div style={{ fontSize: '13.5px', fontWeight: 600, color: '#425a6b', marginTop: '4px' }}>
-                {dynamicAbout.stat1Label || t.statDoctors || 'Specialist Doctors'}
+                {loc?.stats?.stat1Label || dynamicAbout.stat1Label || t.statDoctors || 'Specialist Doctors'}
               </div>
             </div>
 
@@ -278,7 +290,7 @@ export default function About() {
                 {dynamicAbout.stat2Number || '50,000+'}
               </div>
               <div style={{ fontSize: '13.5px', fontWeight: 600, color: '#425a6b', marginTop: '4px' }}>
-                {dynamicAbout.stat2Label || t.statPatients || 'Happy Patients Treated'}
+                {loc?.stats?.stat2Label || dynamicAbout.stat2Label || t.statPatients || 'Happy Patients Treated'}
               </div>
             </div>
 
@@ -287,7 +299,7 @@ export default function About() {
                 {dynamicAbout.stat3Number || '99.8%'}
               </div>
               <div style={{ fontSize: '13.5px', fontWeight: 600, color: '#425a6b', marginTop: '4px' }}>
-                {dynamicAbout.stat3Label || t.statSatisfaction || 'Clinical Satisfaction'}
+                {loc?.stats?.stat3Label || dynamicAbout.stat3Label || t.statSatisfaction || 'Clinical Satisfaction'}
               </div>
             </div>
 
@@ -296,7 +308,7 @@ export default function About() {
                 {dynamicAbout.stat4Number || '30+'}
               </div>
               <div style={{ fontSize: '13.5px', fontWeight: 600, color: '#425a6b', marginTop: '4px' }}>
-                {dynamicAbout.stat4Label || t.multiSpecialty || 'Medical Specialties'}
+                {loc?.stats?.stat4Label || dynamicAbout.stat4Label || t.multiSpecialty || 'Medical Specialties'}
               </div>
             </div>
 
@@ -305,7 +317,7 @@ export default function About() {
                 {dynamicAbout.stat5Number || '< 15 Mins'}
               </div>
               <div style={{ fontSize: '13.5px', fontWeight: 600, color: '#425a6b', marginTop: '4px' }}>
-                {dynamicAbout.stat5Label || t.statResponse || 'Rapid Response'}
+                {loc?.stats?.stat5Label || dynamicAbout.stat5Label || t.statResponse || 'Rapid Response'}
               </div>
             </div>
           </div>
@@ -325,7 +337,7 @@ export default function About() {
           >
             <div>
               <div className="eyebrow">
-                {dynamicAbout.missionEyebrow || t.missionTitle || 'OUR MISSION'}
+                {loc?.missionEyebrow || dynamicAbout.missionEyebrow || t.missionTitle || 'OUR MISSION'}
               </div>
               <h2
                 style={{
@@ -337,13 +349,13 @@ export default function About() {
                   lineHeight: 1.15,
                 }}
               >
-                {dynamicAbout.missionTitle || t.missionDesc || 'Pioneering Integrated Healthcare for Every Family'}
+                {loc?.missionTitle || dynamicAbout.missionTitle || t.missionDesc || 'Pioneering Integrated Healthcare for Every Family'}
               </h2>
               <p style={{ fontSize: '16px', color: '#425a6b', lineHeight: 1.7, marginBottom: '24px' }}>
-                {dynamicAbout.missionParagraph1 || t.visionDesc || 'To be the most trusted, accessible, and technologically advanced hospital management and healthcare delivery ecosystem across the region.'}
+                {loc?.missionParagraph1 || dynamicAbout.missionParagraph1 || t.visionDesc || 'To be the most trusted, accessible, and technologically advanced hospital management and healthcare delivery ecosystem across the region.'}
               </p>
               <p style={{ fontSize: '16px', color: '#425a6b', lineHeight: 1.7, marginBottom: '32px' }}>
-                {dynamicAbout.missionParagraph2 || 'Whether you walk into our physical multi-specialty hospital pavilion or book an appointment online from your home, our doctors, laboratories, and pharmacy work as one seamless unit.'}
+                {loc?.missionParagraph2 || dynamicAbout.missionParagraph2 || 'Whether you walk into our physical multi-specialty hospital pavilion or book an appointment online from your home, our doctors, laboratories, and pharmacy work as one seamless unit.'}
               </p>
 
               {/* Accreditations Row */}
@@ -463,7 +475,7 @@ export default function About() {
         <div className="container" style={{ position: 'relative', zIndex: 1 }}>
           <div style={{ textAlign: 'center', maxWidth: '780px', margin: '0 auto 55px' }}>
             <div className="eyebrow" style={{ justifyContent: 'center' }}>
-              {dynamicAbout.leadershipEyebrow || t.leadershipTitle || 'OUR MEDICAL LEADERSHIP TEAM'}
+              {loc?.leadershipEyebrow || dynamicAbout.leadershipEyebrow || t.leadershipTitle || 'OUR MEDICAL LEADERSHIP TEAM'}
             </div>
 
             <h2
@@ -477,11 +489,11 @@ export default function About() {
                 lineHeight: 1.15,
               }}
             >
-              {dynamicAbout.leadershipTitle || t.leadershipSubtitle || 'World-renowned medical leaders dedicated to advancing evidence-based patient outcomes.'}
+              {loc?.leadershipTitle || dynamicAbout.leadershipTitle || t.leadershipSubtitle || 'World-renowned medical leaders dedicated to advancing evidence-based patient outcomes.'}
             </h2>
 
             <p style={{ fontSize: '16px', color: '#425a6b', lineHeight: 1.7, maxWidth: '680px', margin: '0 auto' }}>
-              {dynamicAbout.leadershipSubtitle || 'Our executive medical council comprises nationally renowned clinical directors, researchers, and fellows with decades of specialized medical leadership.'}
+              {loc?.leadershipSubtitle || dynamicAbout.leadershipSubtitle || 'Our executive medical council comprises nationally renowned clinical directors, researchers, and fellows with decades of specialized medical leadership.'}
             </p>
           </div>
 
@@ -716,7 +728,7 @@ export default function About() {
         <div className="container">
           <div style={{ textAlign: 'center', maxWidth: '640px', margin: '0 auto 50px' }}>
             <div className="eyebrow" style={{ justifyContent: 'center' }}>
-              {dynamicAbout.milestonesEyebrow || t.milestonesTitle || 'OUR MILESTONES OF GROWTH'}
+              {loc?.milestonesEyebrow || dynamicAbout.milestonesEyebrow || t.milestonesTitle || 'OUR MILESTONES OF GROWTH'}
             </div>
             <h2
               style={{
@@ -727,10 +739,10 @@ export default function About() {
                 marginBottom: '12px',
               }}
             >
-              {dynamicAbout.milestonesTitle || t.milestonesSubtitle || 'From a single specialty clinic to a unified digital healthcare ecosystem.'}
+              {loc?.milestonesTitle || dynamicAbout.milestonesTitle || t.milestonesSubtitle || 'From a single specialty clinic to a unified digital healthcare ecosystem.'}
             </h2>
             <p style={{ fontSize: '15px', color: '#425a6b', lineHeight: 1.65 }}>
-              {dynamicAbout.milestonesSubtitle || 'From a single hospital center to an internationally accredited healthcare ecosystem.'}
+              {loc?.milestonesSubtitle || dynamicAbout.milestonesSubtitle || 'From a single hospital center to an internationally accredited healthcare ecosystem.'}
             </p>
           </div>
 
@@ -788,7 +800,7 @@ export default function About() {
           >
             <div>
               <div className="eyebrow">
-                STATE-OF-THE-ART FACILITIES
+                {loc?.campus?.eyebrow || 'STATE-OF-THE-ART FACILITIES'}
               </div>
               <h2
                 style={{
@@ -799,37 +811,26 @@ export default function About() {
                   marginBottom: '18px',
                 }}
               >
-                Next-Generation Hospital Campus
+                {loc?.campus?.title || 'Next-Generation Hospital Campus'}
               </h2>
               <p style={{ fontSize: '15px', color: '#425a6b', lineHeight: 1.7, marginBottom: '24px' }}>
-                Our 12-acre medical enclave brings together 400+ inpatient beds, 60 multi-disciplinary ICU suites, 8 modular laminar airflow operation theaters, and an automated 24/7 robotic sample analysis lab.
+                {loc?.campus?.subtitle || 'Our 12-acre medical enclave brings together 400+ inpatient beds, 60 multi-disciplinary ICU suites, 8 modular laminar airflow operation theaters, and an automated 24/7 robotic sample analysis lab.'}
               </p>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                  <CheckCircle2 size={18} color="#2ea843" />
-                  <span style={{ fontSize: '14px', fontWeight: 600, color: '#0a2233' }}>
-                    Dedicated 24/7 Level-1 Adult & Pediatric Trauma Emergency Room
-                  </span>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                  <CheckCircle2 size={18} color="#2ea843" />
-                  <span style={{ fontSize: '14px', fontWeight: 600, color: '#0a2233' }}>
-                    3 Tesla Wide-Bore MRI & Dual-Source 256-Slice Cardiac CT Scanner
-                  </span>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                  <CheckCircle2 size={18} color="#2ea843" />
-                  <span style={{ fontSize: '14px', fontWeight: 600, color: '#0a2233' }}>
-                    High-Tech DaVinci Xi Robotic Surgical Console for Minimally Invasive Operations
-                  </span>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                  <CheckCircle2 size={18} color="#2ea843" />
-                  <span style={{ fontSize: '14px', fontWeight: 600, color: '#0a2233' }}>
-                    Automated In-House Pneumatic Tube Pharmacy & Sample Logistics
-                  </span>
-                </div>
+                {(loc?.campus?.bullets || [
+                  'Dedicated 24/7 Level-1 Adult & Pediatric Trauma Emergency Room',
+                  '3 Tesla Wide-Bore MRI & Dual-Source 256-Slice Cardiac CT Scanner',
+                  'High-Tech DaVinci Xi Robotic Surgical Console for Minimally Invasive Operations',
+                  'Automated In-House Pneumatic Tube Pharmacy & Sample Logistics',
+                ]).map((bullet, bIdx) => (
+                  <div key={bIdx} style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                    <CheckCircle2 size={18} color="#2ea843" />
+                    <span style={{ fontSize: '14px', fontWeight: 600, color: '#0a2233' }}>
+                      {bullet}
+                    </span>
+                  </div>
+                ))}
               </div>
             </div>
 
@@ -846,24 +847,24 @@ export default function About() {
               }}
             >
               <h3 style={{ fontFamily: 'var(--font-serif)', fontSize: '1.5rem', fontWeight: 600, color: '#002b44' }}>
-                Campus Visiting & Contact Info
+                {loc?.campus?.cardTitle || 'Campus Visiting & Contact Info'}
               </h3>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', fontSize: '14px', color: '#425a6b' }}>
                 <div>
-                  <strong style={{ color: '#0a2233' }}>Central Campus Address:</strong>
-                  <div>742 Healthcare Boulevard, Medical Enclave, Central City</div>
+                  <strong style={{ color: '#0a2233' }}>{loc?.campus?.addressLabel || 'Central Campus Address:'}</strong>
+                  <div>{loc?.campus?.addressValue || '742 Healthcare Boulevard, Medical Enclave, Central City'}</div>
                 </div>
                 <div>
-                  <strong style={{ color: '#0a2233' }}>Emergency Trauma Center:</strong>
-                  <div style={{ color: '#e53935', fontWeight: 700 }}>Open 24 Hours • 7 Days a Week</div>
+                  <strong style={{ color: '#0a2233' }}>{lang === 'mr' ? 'आपत्कालीन ट्रॉमा केंद्र:' : lang === 'hi' ? 'आपातकालीन ट्रॉमा केंद्र:' : 'Emergency Trauma Center:'}</strong>
+                  <div style={{ color: '#e53935', fontWeight: 700 }}>{lang === 'mr' ? '२४ तास • आठवड्याचे ७ ही दिवस सुरू' : lang === 'hi' ? '२४ घंटे • सप्ताह के ७ दिन खुला' : 'Open 24 Hours • 7 Days a Week'}</div>
                 </div>
                 <div>
-                  <strong style={{ color: '#0a2233' }}>OPD Consultation Hours:</strong>
-                  <div>Monday to Saturday: 08:00 AM – 08:00 PM</div>
+                  <strong style={{ color: '#0a2233' }}>{loc?.campus?.hoursLabel || 'OPD Consultation Hours:'}</strong>
+                  <div>{lang === 'mr' ? 'सोमवार ते शनिवार: स. ०८:०० – रा. ०८:००' : lang === 'hi' ? 'सोमवार से शनिवार: सुबह ०८:०० – रात ०८:००' : 'Monday to Saturday: 08:00 AM – 08:00 PM'}</div>
                 </div>
                 <div>
-                  <strong style={{ color: '#0a2233' }}>Direct Helpline:</strong>
-                  <div style={{ color: '#004b70', fontWeight: 700 }}>1800-360-CARE (2273)</div>
+                  <strong style={{ color: '#0a2233' }}>{lang === 'mr' ? 'थेट हेल्पलाइन:' : lang === 'hi' ? 'सीधी हेल्पलाइन:' : 'Direct Helpline:'}</strong>
+                  <div style={{ color: '#004b70', fontWeight: 700 }}>{loc?.campus?.emergencyValue || '1800-360-CARE (2273)'}</div>
                 </div>
               </div>
 
@@ -874,7 +875,7 @@ export default function About() {
                   style={{ flex: 1, minHeight: '44px', fontSize: '14px' }}
                 >
                   <PhoneCall size={16} />
-                  <span>Contact Hospital</span>
+                  <span>{loc?.campus?.primaryBtn || 'Contact Hospital'}</span>
                 </Link>
                 <Link
                   to="/doctors"
@@ -882,7 +883,7 @@ export default function About() {
                   style={{ flex: 1, minHeight: '44px', fontSize: '14px' }}
                 >
                   <Stethoscope size={16} />
-                  <span>View Doctors</span>
+                  <span>{loc?.campus?.secondaryBtn || 'View Doctors'}</span>
                 </Link>
               </div>
             </div>

@@ -97,7 +97,7 @@ export default function HealthArticles() {
                 textTransform: 'uppercase',
               }}
             >
-              <Sparkles size={14} /> {sectionCfg.heroBadge || t.articles_hero_badge || 'Peer-Reviewed Medical Education'}
+              <Sparkles size={14} /> {lang !== 'en' ? (t.articles_hero_badge || sectionCfg.heroBadge) : (sectionCfg.heroBadge || t.articles_hero_badge || 'Peer-Reviewed Medical Education')}
             </div>
 
             <h1
@@ -111,7 +111,7 @@ export default function HealthArticles() {
                 marginBottom: '16px',
               }}
             >
-              {sectionCfg.heroTitle || t.articles_hero_title || 'Health Articles & Clinical Guides'}
+              {lang !== 'en' ? (t.articles_hero_title || sectionCfg.heroTitle) : (sectionCfg.heroTitle || t.articles_hero_title || 'Health Articles & Clinical Guides')}
             </h1>
 
             <p
@@ -122,7 +122,7 @@ export default function HealthArticles() {
                 marginBottom: '32px',
               }}
             >
-              {sectionCfg.heroSubtitle || t.articles_hero_subtitle || 'Evidence-based medical literature, cardiovascular health strategies, nutritional protocols, and disease prevention insights authored by INOCARE board-certified physicians.'}
+              {lang !== 'en' ? (t.articles_hero_subtitle || sectionCfg.heroSubtitle) : (sectionCfg.heroSubtitle || t.articles_hero_subtitle || 'Evidence-based medical literature, cardiovascular health strategies, nutritional protocols, and disease prevention insights authored by INOCARE board-certified physicians.')}
             </p>
 
             {/* Quick Live Search Bar */}

@@ -4,6 +4,7 @@ import Logo from '../components/Logo';
 import { useAuth, getRegisteredUsers } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
 import { useLanguage } from '../context/LanguageContext';
+import { AUTH_LOCALIZATION } from '../utils/publicPageLocalization';
 import { useAdmin } from '../admin/context/AdminContext';
 import { useHospital } from '../hospital/context/HospitalContext';
 import { useDoctor } from '../doctor/context/DoctorContext';
@@ -287,7 +288,9 @@ export default function Login({ defaultRole }) {
   // 5 Public Clinical / Patient role tabs (Super Admin is dedicated to /superadmin/login)
   const publicRoles = ROLES.filter((r) => r.id !== 'admin');
 
-  const currentRoleConfig = ROLES.find((r) => r.id === activeRole) || ROLES[0];
+  const baseRoleConfig = ROLES.find((r) => r.id === activeRole) || ROLES[0];
+  const roleAuthLoc = lang !== 'en' ? AUTH_LOCALIZATION[lang]?.loginRoles?.[baseRoleConfig.id] : null;
+  const currentRoleConfig = roleAuthLoc ? { ...baseRoleConfig, ...roleAuthLoc } : baseRoleConfig;
 
   // Sync browser document title based on active role
   useEffect(() => {

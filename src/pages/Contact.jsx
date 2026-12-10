@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { useLanguage } from '../context/LanguageContext';
 import { useAdmin } from '../admin/context/AdminContext';
 import { useData } from '../context/DataContext';
+import { CONTACT_LOCALIZATION } from '../utils/publicPageLocalization';
 import {
   Phone,
   Mail,
@@ -17,7 +18,8 @@ import {
 } from 'lucide-react';
 
 export default function Contact() {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
+  const loc = lang !== 'en' ? CONTACT_LOCALIZATION[lang] : null;
   const adminCtx = useAdmin();
   const contactContent = adminCtx?.contactContent;
   const dataCtx = useData();
@@ -37,32 +39,32 @@ export default function Contact() {
       icon: PhoneCall,
       color: '#e53935',
       bg: '#fef2f2',
-      title: contactContent?.emergencyTitle || t.emergencyCardTitle || 'Emergency Trauma Helpline',
-      desc: contactContent?.emergencyDesc || t.emergencyCardDesc || '24/7 dedicated trauma desk, ambulance dispatch, and ICU emergency admission.',
+      title: loc?.emergencyTitle || contactContent?.emergencyTitle || t.emergencyCardTitle || 'Emergency Trauma Helpline',
+      desc: loc?.emergencyDesc || contactContent?.emergencyDesc || t.emergencyCardDesc || '24/7 dedicated trauma desk, ambulance dispatch, and ICU emergency admission.',
       detail: contactContent?.emergencyDetail || '1800-360-CARE (2273)',
     },
     {
       icon: Calendar,
       color: '#004b70',
       bg: '#e3f7f2',
-      title: contactContent?.appointmentTitle || t.apptCardTitle || 'Doctor Appointments Desk',
-      desc: contactContent?.appointmentDesc || t.apptCardDesc || 'Schedule, reschedule, or inquire about specialist consultation timings and slots.',
+      title: loc?.appointmentTitle || contactContent?.appointmentTitle || t.apptCardTitle || 'Doctor Appointments Desk',
+      desc: loc?.appointmentDesc || contactContent?.appointmentDesc || t.apptCardDesc || 'Schedule, reschedule, or inquire about specialist consultation timings and slots.',
       detail: contactContent?.appointmentDetail || '+1 (800) 555-0199',
     },
     {
       icon: Mail,
       color: '#2ea843',
       bg: '#e8f5f1',
-      title: contactContent?.supportTitle || t.recordsCardTitle || 'Medical Support & Records',
-      desc: contactContent?.supportDesc || t.recordsCardDesc || 'Inquiries regarding diagnostic reports, e-prescriptions, and insurance approvals.',
+      title: loc?.recordsTitle || contactContent?.supportTitle || t.recordsCardTitle || 'Medical Support & Records',
+      desc: loc?.recordsDesc || contactContent?.supportDesc || t.recordsCardDesc || 'Inquiries regarding diagnostic reports, e-prescriptions, and insurance approvals.',
       detail: contactContent?.supportDetail || 'support@inocare360.com',
     },
     {
       icon: MapPin,
       color: '#c95f08',
       bg: '#fff7ed',
-      title: contactContent?.campusTitle || t.campusCardTitle || 'Central Hospital Campus',
-      desc: contactContent?.campusDesc || t.campusCardDesc || 'Main multi-specialty clinical hospital pavilion and diagnostic testing center.',
+      title: loc?.campusTitle || contactContent?.campusTitle || t.campusCardTitle || 'Central Hospital Campus',
+      desc: loc?.campusDesc || contactContent?.campusDesc || t.campusCardDesc || 'Main multi-specialty clinical hospital pavilion and diagnostic testing center.',
       detail: contactContent?.campusDetail || '742 Healthcare Blvd, Medical Enclave',
     },
   ];
@@ -167,7 +169,7 @@ export default function Contact() {
               }}
             >
               <Sparkles size={14} />
-              <span>{contactContent?.heroBadge || t.contactHeroBadge || '24/7 PATIENT ADVOCACY & CLINICAL SUPPORT'}</span>
+              <span>{loc?.heroBadge || contactContent?.heroBadge || t.contactHeroBadge || '24/7 PATIENT ADVOCACY & CLINICAL SUPPORT'}</span>
             </div>
 
             <h1
@@ -181,7 +183,7 @@ export default function Contact() {
                 letterSpacing: '-0.01em',
               }}
             >
-              {contactContent?.heroTitle || t.contactHeroTitle || 'Contact Our Medical Center'}
+              {loc?.heroTitle || contactContent?.heroTitle || t.contactHeroTitle || 'Contact Our Medical Center'}
             </h1>
 
             <p
@@ -192,17 +194,17 @@ export default function Contact() {
                 marginBottom: '26px',
               }}
             >
-              {contactContent?.heroSubtitle || t.contactHeroSubtitle || 'Reach our trauma desk, book outpatient visits, inquire about lab results, or visit our central hospital campus.'}
+              {loc?.heroSubtitle || contactContent?.heroSubtitle || t.contactHeroSubtitle || 'Reach our trauma desk, book outpatient visits, inquire about lab results, or visit our central hospital campus.'}
             </p>
 
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '20px', alignItems: 'center' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#e6fff0', fontSize: '14px', fontWeight: 600 }}>
                 <CheckCircle2 size={16} color="#7ef0a6" />
-                <span>{contactContent?.badge1 || '24/7 Toll-Free Medical Support'}</span>
+                <span>{loc?.badge1 || contactContent?.badge1 || '24/7 Toll-Free Medical Support'}</span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#e6fff0', fontSize: '14px', fontWeight: 600 }}>
                 <CheckCircle2 size={16} color="#7ef0a6" />
-                <span>{contactContent?.badge2 || 'Under 15-Minute Emergency Response'}</span>
+                <span>{loc?.badge2 || contactContent?.badge2 || 'Under 15-Minute Emergency Response'}</span>
               </div>
             </div>
           </div>

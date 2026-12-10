@@ -468,11 +468,11 @@ export default function Home() {
             </button>
             <a href="#contact" className="btn btn-outline-light">
               <PhoneCall size={18} aria-hidden="true" />
-              <span>{heroData.secondaryCtaText}</span>
+              <span>{lang !== 'en' ? (t.emergencyServicesBtn || heroData.secondaryCtaText) : heroData.secondaryCtaText}</span>
             </a>
             <Link to="/health-videos" className="hero__video-link">
               <PlayCircle size={20} aria-hidden="true" />
-              <span>{heroData.videoCtaText}</span>
+              <span>{lang !== 'en' ? (t.watchHealthSeriesBtn || heroData.videoCtaText) : heroData.videoCtaText}</span>
             </Link>
           </div>
         </div>

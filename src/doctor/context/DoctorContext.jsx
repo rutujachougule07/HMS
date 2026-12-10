@@ -1,10 +1,27 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
+import { createUserWithEmailAndPassword, signInWithEmailAndPassword } from 'firebase/auth';
+import { auth } from '../../firebase';
+import {
+  saveUserProfileToFirestore,
+  savePatientNotificationToFirestore,
+  savePatientPrescriptionToFirestore,
+} from '../../services/firestoreSync';
+import { useAuth } from '../../context/AuthContext';
 import { mergeDoctorsLists, readStorageArray } from '../../utils/doctorSync';
 import {
   getMergedAllAppointments,
   upsertAppointmentAcrossStores,
   patchAppointmentAcrossStores,
 } from '../../utils/appointmentSync';
+import {
+  isDemoDoctorAccount,
+  loadScopedSlice,
+  matchesDoctor,
+  mergeScopedSliceIntoStorage,
+  readStorageArraySafe,
+  sanitizeScopeKey,
+  writeStorageJsonIfChanged,
+} from '../../utils/accountScope';
 import {
   DEFAULT_DOCTORS,
   INITIAL_DOCTOR_SCHEDULE,
@@ -18,7 +35,72 @@ import {
 
 const DoctorContext = createContext(null);
 
+const getDoctorStamp = (docObj) => {
+  if (!docObj) return {};
+  return {
+    doctorId: docObj.id || '',
+    doctorName: docObj.name || docObj.fullName || '',
+    doctorEmail: docObj.email || '',
+  };
+};
+
+const loadAllDoctorSlices = (doctor, scopeKey) => {
+  if (!doctor) {
+    return {
+      scope: scopeKey,
+      patients: [],
+      prescriptions: [],
+      reports: [],
+      consultations: [],
+    };
+  }
+  const isDemo = isDemoDoctorAccount(doctor);
+  const stamp = getDoctorStamp(doctor);
+
+  return {
+    scope: scopeKey,
+    patients: loadScopedSlice({
+      storageKey: 'inocare_doctor_patients',
+      owner: doctor,
+      matchesFn: matchesDoctor,
+      isDemo,
+      demoFallback: INITIAL_PATIENTS,
+      stampFields: stamp,
+      seedId: `doc_pat_${scopeKey}`,
+    }),
+    prescriptions: loadScopedSlice({
+      storageKey: 'inocare_doctor_prescriptions',
+      owner: doctor,
+      matchesFn: matchesDoctor,
+      isDemo,
+      demoFallback: INITIAL_PRESCRIPTIONS,
+      stampFields: stamp,
+      seedId: `doc_rx_${scopeKey}`,
+    }),
+    reports: loadScopedSlice({
+      storageKey: 'inocare_doctor_reports',
+      owner: doctor,
+      matchesFn: matchesDoctor,
+      isDemo,
+      demoFallback: INITIAL_REPORTS,
+      stampFields: stamp,
+      seedId: `doc_rep_${scopeKey}`,
+    }),
+    consultations: loadScopedSlice({
+      storageKey: 'inocare_doctor_consultations',
+      owner: doctor,
+      matchesFn: matchesDoctor,
+      isDemo,
+      demoFallback: INITIAL_CONSULTATION_RECORDS,
+      stampFields: stamp,
+      seedId: `doc_con_${scopeKey}`,
+    }),
+  };
+};
+
 export const DoctorProvider = ({ children }) => {
+  const { user } = useAuth();
+
   // 1. Doctors List (Synced with Admin & Hospital localStorage)
   const [doctors, setDoctors] = useState(() => {
     try {
@@ -31,9 +113,13 @@ export const DoctorProvider = ({ children }) => {
     }
   });
 
-  // Current Logged-in Doctor (Default: Dr. Rahul Patil)
+  // Current Logged-in Doctor
   const [currentDoctor, setCurrentDoctor] = useState(() => {
     try {
+      const pool = mergeDoctorsLists(
+        readStorageArray('inocare_admin_doctors'),
+        readStorageArray('inocare_hosp_doctors')
+      );
       const savedDoc = sessionStorage.getItem('inocare_doctor_user');
       if (savedDoc) {
         const parsed = JSON.parse(savedDoc);
@@ -43,14 +129,53 @@ export const DoctorProvider = ({ children }) => {
       if (savedUser) {
         const parsed = JSON.parse(savedUser);
         if (parsed?.role === 'doctor') {
-          return resolveDoctorProfile(parsed.email || parsed.fullName);
+          return resolveDoctorProfile(parsed.email || parsed.fullName, pool);
         }
       }
-      return DEFAULT_DOCTORS[0]; // Dr. Rahul Patil
+      return null;
     } catch {
-      return DEFAULT_DOCTORS[0];
+      return null;
     }
   });
+
+  // Automatically sync currentDoctor when Auth user logs in/switches accounts or logs out
+  useEffect(() => {
+    if (user?.role === 'doctor') {
+      const pool = mergeDoctorsLists(
+        readStorageArray('inocare_admin_doctors'),
+        readStorageArray('inocare_hosp_doctors')
+      );
+      const resolved = resolveDoctorProfile(user.email || user.fullName || user.id, pool);
+      const mergedDoc = {
+        ...resolved,
+        ...(user.uid ? { uid: user.uid } : {}),
+        ...(user.email ? { email: user.email } : {}),
+        ...(user.fullName && !resolved.name ? { name: user.fullName } : {}),
+      };
+      setCurrentDoctor((prev) =>
+        prev?.id === mergedDoc.id && prev?.email?.toLowerCase() === mergedDoc.email?.toLowerCase()
+          ? prev
+          : mergedDoc
+      );
+      try {
+        sessionStorage.setItem('inocare_doctor_user', JSON.stringify(mergedDoc));
+      } catch {}
+    } else if (!user) {
+      try {
+        if (!sessionStorage.getItem('inocare_doctor_user')) {
+          setCurrentDoctor(null);
+        }
+      } catch {}
+    }
+  }, [user]);
+
+  const doctorScopeKey = useMemo(() => {
+    if (!currentDoctor) return 'none';
+    return sanitizeScopeKey(currentDoctor.id || currentDoctor.email || currentDoctor.name);
+  }, [currentDoctor]);
+
+  const doctorStamp = useMemo(() => getDoctorStamp(currentDoctor), [currentDoctor]);
+  const isDemoDoc = useMemo(() => isDemoDoctorAccount(currentDoctor), [currentDoctor]);
 
   // Switch or set the active logged-in doctor
   const switchLoggedInDoctor = (doctorOrIdentifier) => {
@@ -132,7 +257,7 @@ export const DoctorProvider = ({ children }) => {
     };
   }, [currentDoctor]);
 
-  // 2. Doctor Schedule
+  // 2. Doctor Schedule (already per-doctor)
   const [schedule, setSchedule] = useState(() => {
     try {
       const key = `inocare_doctor_schedule_${currentDoctor?.id || 'doc-rahul'}`;
@@ -143,53 +268,38 @@ export const DoctorProvider = ({ children }) => {
     }
   });
 
-  // 3. Patients
-  const [patients, setPatients] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_doctor_patients');
-      return saved ? JSON.parse(saved) : INITIAL_PATIENTS;
-    } catch {
-      return INITIAL_PATIENTS;
-    }
-  });
+  // 3. Per-Doctor Scoped Clinical Data (Patients, Prescriptions, Reports, Consultations)
+  const [docState, setDocState] = useState(() =>
+    loadAllDoctorSlices(currentDoctor, doctorScopeKey)
+  );
 
-  // 4. Appointments
+  useEffect(() => {
+    setDocState(loadAllDoctorSlices(currentDoctor, doctorScopeKey));
+  }, [currentDoctor, doctorScopeKey]);
+
+  const { patients, prescriptions, reports, consultations } = docState;
+
+  const updateDocSlice = useCallback((sliceKey, updater) => {
+    setDocState((prev) => {
+      const currentList = prev[sliceKey] || [];
+      const nextList = typeof updater === 'function' ? updater(currentList) : updater;
+      return { ...prev, [sliceKey]: nextList };
+    });
+  }, []);
+
+  const setPatients = useCallback((updater) => updateDocSlice('patients', updater), [updateDocSlice]);
+  const setPrescriptions = useCallback((updater) => updateDocSlice('prescriptions', updater), [updateDocSlice]);
+  const setReports = useCallback((updater) => updateDocSlice('reports', updater), [updateDocSlice]);
+  const setConsultations = useCallback((updater) => updateDocSlice('consultations', updater), [updateDocSlice]);
+
+  // 4. Appointments (shared cross-portal pool; filtered strictly to currentDoctor below)
   const [appointments, setAppointments] = useState(() => {
     try {
       const merged = getMergedAllAppointments();
-      return merged.length > 0 ? merged : INITIAL_DOCTOR_APPOINTMENTS;
+      if (merged.length > 0) return merged;
+      return isDemoDoctorAccount(currentDoctor) ? INITIAL_DOCTOR_APPOINTMENTS : [];
     } catch {
-      return INITIAL_DOCTOR_APPOINTMENTS;
-    }
-  });
-
-  // 5. Prescriptions
-  const [prescriptions, setPrescriptions] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_doctor_prescriptions');
-      return saved ? JSON.parse(saved) : INITIAL_PRESCRIPTIONS;
-    } catch {
-      return INITIAL_PRESCRIPTIONS;
-    }
-  });
-
-  // 6. Medical Reports
-  const [reports, setReports] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_doctor_reports');
-      return saved ? JSON.parse(saved) : INITIAL_REPORTS;
-    } catch {
-      return INITIAL_REPORTS;
-    }
-  });
-
-  // 7. Consultation Records
-  const [consultations, setConsultations] = useState(() => {
-    try {
-      const saved = localStorage.getItem('inocare_doctor_consultations');
-      return saved ? JSON.parse(saved) : INITIAL_CONSULTATION_RECORDS;
-    } catch {
-      return INITIAL_CONSULTATION_RECORDS;
+      return [];
     }
   });
 
@@ -204,7 +314,11 @@ export const DoctorProvider = ({ children }) => {
       const key = `inocare_doctor_schedule_${currentDoctor.id}`;
       const saved = localStorage.getItem(key);
       if (saved) {
-        try { setSchedule(JSON.parse(saved)); } catch {}
+        try {
+          setSchedule(JSON.parse(saved));
+        } catch {}
+      } else {
+        setSchedule(INITIAL_DOCTOR_SCHEDULE);
       }
     }
   }, [currentDoctor]);
@@ -217,17 +331,28 @@ export const DoctorProvider = ({ children }) => {
   }, [schedule, currentDoctor]);
 
   useEffect(() => {
-    localStorage.setItem('inocare_doctor_patients', JSON.stringify(patients));
-  }, [patients]);
+    if (!currentDoctor || docState.scope !== doctorScopeKey) return;
+    mergeScopedSliceIntoStorage({
+      storageKey: 'inocare_doctor_patients',
+      ownSlice: patients,
+      owner: currentDoctor,
+      matchesFn: matchesDoctor,
+      stampFields: doctorStamp,
+    });
+  }, [patients, currentDoctor, doctorScopeKey, docState.scope, doctorStamp]);
 
   useEffect(() => {
-    localStorage.setItem('inocare_doctor_appointments', JSON.stringify(appointments));
+    writeStorageJsonIfChanged('inocare_doctor_appointments', appointments);
   }, [appointments]);
 
   useEffect(() => {
     const syncDocAppointments = () => {
       try {
         const merged = getMergedAllAppointments();
+        if (merged.length === 0 && !isDemoDoc) {
+          setAppointments((prev) => (prev.length === 0 ? prev : []));
+          return;
+        }
         const serialized = JSON.stringify(merged);
         setAppointments((prev) => (JSON.stringify(prev) === serialized ? prev : merged));
       } catch {}
@@ -250,19 +375,40 @@ export const DoctorProvider = ({ children }) => {
       window.removeEventListener('focus', syncDocAppointments);
       window.removeEventListener('inocare_appointments_updated', syncDocAppointments);
     };
-  }, []);
+  }, [isDemoDoc]);
 
   useEffect(() => {
-    localStorage.setItem('inocare_doctor_prescriptions', JSON.stringify(prescriptions));
-  }, [prescriptions]);
+    if (!currentDoctor || docState.scope !== doctorScopeKey) return;
+    mergeScopedSliceIntoStorage({
+      storageKey: 'inocare_doctor_prescriptions',
+      ownSlice: prescriptions,
+      owner: currentDoctor,
+      matchesFn: matchesDoctor,
+      stampFields: doctorStamp,
+    });
+  }, [prescriptions, currentDoctor, doctorScopeKey, docState.scope, doctorStamp]);
 
   useEffect(() => {
-    localStorage.setItem('inocare_doctor_reports', JSON.stringify(reports));
-  }, [reports]);
+    if (!currentDoctor || docState.scope !== doctorScopeKey) return;
+    mergeScopedSliceIntoStorage({
+      storageKey: 'inocare_doctor_reports',
+      ownSlice: reports,
+      owner: currentDoctor,
+      matchesFn: matchesDoctor,
+      stampFields: doctorStamp,
+    });
+  }, [reports, currentDoctor, doctorScopeKey, docState.scope, doctorStamp]);
 
   useEffect(() => {
-    localStorage.setItem('inocare_doctor_consultations', JSON.stringify(consultations));
-  }, [consultations]);
+    if (!currentDoctor || docState.scope !== doctorScopeKey) return;
+    mergeScopedSliceIntoStorage({
+      storageKey: 'inocare_doctor_consultations',
+      ownSlice: consultations,
+      owner: currentDoctor,
+      matchesFn: matchesDoctor,
+      stampFields: doctorStamp,
+    });
+  }, [consultations, currentDoctor, doctorScopeKey, docState.scope, doctorStamp]);
 
   // -------------------------------------------------------------
   // SCHEDULE LOGIC: Live Available Time Slots Generator
@@ -363,28 +509,171 @@ export const DoctorProvider = ({ children }) => {
   };
 
   // -------------------------------------------------------------
-  // APPOINTMENT MANAGEMENT ACTIONS
+  // APPOINTMENT MANAGEMENT ACTIONS & PATIENT NOTIFICATIONS
   // -------------------------------------------------------------
-  // Accept Pending Appointment
+  const resolvePatientIdentity = useCallback(
+    (apt) => {
+      if (!apt) return {};
+      let targetUid = apt.patientUid || apt.uid || apt.userId || '';
+      let patientId = apt.patientId || '';
+      let patientEmail = (apt.patientEmail || apt.email || '').trim();
+      let patientName = (apt.patientName || apt.name || '').trim();
+
+      const normEmail = patientEmail.toLowerCase();
+      const normPatId = String(patientId || '').trim().toLowerCase();
+      const normName = patientName.toLowerCase();
+
+      const candidatePools = [
+        ...appointments,
+        ...readStorageArraySafe('inocare_appointments'),
+        ...readStorageArraySafe('inocare_doctor_appointments'),
+        ...readStorageArraySafe('inocare_hosp_appointments'),
+        ...readStorageArraySafe('inocare_admin_appointments'),
+        ...readStorageArraySafe('inocare_registered_users'),
+        ...readStorageArraySafe('inocare_admin_patients'),
+        ...readStorageArraySafe('inocare_hosp_patients'),
+        ...readStorageArraySafe('inocare_doctor_patients'),
+        ...patients,
+      ];
+
+      for (const rec of candidatePools) {
+        if (!rec || typeof rec !== 'object') continue;
+        const recEmail = String(rec.patientEmail || rec.email || '').trim().toLowerCase();
+        const recPatId = String(rec.patientId || rec.id || '').trim().toLowerCase();
+        const isMatch =
+          (apt.id && rec.id === apt.id) ||
+          (normPatId && recPatId && recPatId === normPatId) ||
+          (normEmail && recEmail && recEmail === normEmail);
+        if (!isMatch) continue;
+        if (!targetUid) targetUid = rec.patientUid || rec.uid || rec.userId || '';
+        if (!patientId) patientId = rec.patientId || rec.id || '';
+        if (!patientEmail) patientEmail = rec.patientEmail || rec.email || '';
+        if (!patientName) patientName = rec.patientName || rec.fullName || rec.name || '';
+        if (targetUid && patientId && patientEmail) break;
+      }
+
+      // Fallback match by exact patient name if UID or email is still missing
+      if ((!targetUid || !patientEmail) && normName) {
+        for (const rec of candidatePools) {
+          if (!rec || typeof rec !== 'object') continue;
+          const recName = String(rec.patientName || rec.fullName || rec.name || '').trim().toLowerCase();
+          if (!recName || recName !== normName) continue;
+          const recPatId = String(rec.patientId || rec.id || '').trim().toLowerCase();
+          if (normPatId && recPatId && recPatId !== normPatId && !rec.uid) continue;
+          if (!targetUid) targetUid = rec.patientUid || rec.uid || rec.userId || '';
+          if (!patientEmail) patientEmail = rec.patientEmail || rec.email || '';
+          if (targetUid && patientEmail) break;
+        }
+      }
+
+      return { targetUid, patientId, patientEmail, patientName };
+    },
+    [patients, appointments]
+  );
+
+  const sendPatientAppointmentNotification = useCallback(
+    (apt, statusType = 'confirmed', extra = {}) => {
+      if (!apt) return null;
+      const { targetUid, patientId, patientEmail, patientName } = resolvePatientIdentity(apt);
+      const docName = apt.doctorName || currentDoctor?.name || 'Your Doctor';
+      const aptDate = extra.newDate || apt.appointmentDate || apt.date || '';
+      const aptTime = extra.newTime || apt.timeSlot || apt.time || '';
+      const hospitalName = apt.hospitalName || currentDoctor?.hospitalName || '';
+
+      let title = 'Appointment Confirmed by Doctor';
+      let description = `Your appointment with ${docName} on ${aptDate} at ${aptTime}${hospitalName ? ` (${hospitalName})` : ''} has been confirmed.`;
+
+      if (statusType === 'rescheduled') {
+        title = 'Appointment Rescheduled & Confirmed';
+        description = `Your appointment with ${docName} has been rescheduled to ${aptDate} at ${aptTime} and confirmed.`;
+      } else if (statusType === 'cancelled') {
+        title = 'Appointment Cancelled by Doctor';
+        description = `Your appointment with ${docName} on ${aptDate} at ${aptTime} was cancelled${extra.reason ? `: ${extra.reason}` : '.'}`;
+      }
+
+      const notifId =
+        statusType === 'confirmed'
+          ? `notif-apt-confirmed-${apt.id || Date.now()}`
+          : `notif-apt-${statusType}-${apt.id || Date.now()}-${Date.now().toString().slice(-4)}`;
+      const newNotif = {
+        id: notifId,
+        _docId: notifId,
+        ...(targetUid ? { uid: targetUid, patientUid: targetUid, userId: targetUid } : {}),
+        ...(patientId ? { patientId } : {}),
+        ...(patientEmail ? { patientEmail } : {}),
+        ...(patientName ? { patientName } : {}),
+        ...(apt.hospitalId ? { hospitalId: apt.hospitalId } : {}),
+        appointmentId: apt.id || '',
+        doctorId: apt.doctorId || currentDoctor?.id || '',
+        doctorName: docName,
+        title,
+        description,
+        message: description,
+        time: 'Just now',
+        createdAt: new Date().toISOString(),
+        type: 'appointment',
+        link: '/dashboard/appointments',
+        read: false,
+      };
+
+      try {
+        const existing = readStorageArraySafe('inocare_notifications');
+        const nextList = [newNotif, ...existing.filter((n) => n && n.id !== notifId)];
+        localStorage.setItem('inocare_notifications', JSON.stringify(nextList));
+        window.dispatchEvent(new Event('inocare_notifications_updated'));
+      } catch {}
+
+      if (targetUid) {
+        savePatientNotificationToFirestore(newNotif).catch((err) => {
+          console.warn('Could not write patient notification to Firestore:', err?.message || err);
+        });
+      }
+
+      return newNotif;
+    },
+    [currentDoctor, resolvePatientIdentity]
+  );
+
+  // Accept Pending Appointment -> marks Confirmed & notifies that patient
   const acceptAppointment = (appointmentId) => {
+    const targetApt =
+      appointments.find((a) => a.id === appointmentId) ||
+      getMergedAllAppointments().find((a) => a.id === appointmentId);
+
     setAppointments((prev) =>
       prev.map((a) => (a.id === appointmentId ? { ...a, status: 'Confirmed' } : a))
     );
     patchAppointmentAcrossStores(appointmentId, { status: 'Confirmed' });
+
+    if (targetApt) {
+      sendPatientAppointmentNotification({ ...targetApt, status: 'Confirmed' }, 'confirmed');
+    }
   };
 
-  // Reject Appointment (Frees slot immediately)
+  // Reject Appointment (Frees slot immediately & notifies patient)
   const rejectAppointment = (appointmentId, reason = 'Doctor unavailable') => {
+    const targetApt =
+      appointments.find((a) => a.id === appointmentId) ||
+      getMergedAllAppointments().find((a) => a.id === appointmentId);
+
     setAppointments((prev) =>
       prev.map((a) =>
         a.id === appointmentId ? { ...a, status: 'Cancelled', cancellationReason: reason } : a
       )
     );
     patchAppointmentAcrossStores(appointmentId, { status: 'Cancelled', cancellationReason: reason });
+
+    if (targetApt) {
+      sendPatientAppointmentNotification(targetApt, 'cancelled', { reason });
+    }
   };
 
-  // Reschedule Appointment
+  // Reschedule Appointment (confirms new slot & notifies patient)
   const rescheduleAppointment = (appointmentId, newDate, newTime) => {
+    const targetApt =
+      appointments.find((a) => a.id === appointmentId) ||
+      getMergedAllAppointments().find((a) => a.id === appointmentId);
+
     setAppointments((prev) =>
       prev.map((a) =>
         a.id === appointmentId
@@ -406,20 +695,38 @@ export const DoctorProvider = ({ children }) => {
       timeSlot: `${newTime} - Rescheduled`,
       status: 'Confirmed',
     });
+
+    if (targetApt) {
+      sendPatientAppointmentNotification(targetApt, 'rescheduled', { newDate, newTime });
+    }
   };
 
   // Patient Books Appointment (Called from Patient App or modal)
   const bookPatientAppointment = (bookingData) => {
+    const targetDocId = bookingData.doctorId || currentDoctor?.id || 'doc-rahul';
+    let isAutoApprove = false;
+    try {
+      const savedSettings = localStorage.getItem(`inocare_doctor_settings_${targetDocId}`);
+      if (savedSettings) {
+        isAutoApprove = Boolean(JSON.parse(savedSettings)?.autoApprove);
+      }
+    } catch {}
+
+    const patUid = bookingData.patientUid || bookingData.uid || auth.currentUser?.uid || '';
+    const initialStatus = isAutoApprove ? 'Confirmed' : 'Pending';
+
     const newApt = {
       id: bookingData.id || `apt-${Date.now().toString().slice(-4)}`,
       appointmentId: `APT-2026-${Math.floor(100 + Math.random() * 900)}`,
-      doctorId: bookingData.doctorId || currentDoctor?.id || 'doc-rahul',
+      ...(patUid ? { uid: patUid, patientUid: patUid, userId: patUid } : {}),
+      doctorId: targetDocId,
       doctorName: bookingData.doctorName || currentDoctor?.name || 'Dr. Rahul Patil',
       doctorSpecialty: bookingData.doctorSpecialty || currentDoctor?.specialty || 'Cardiology',
       hospitalId: bookingData.hospitalId || currentDoctor?.hospitalId || '',
       hospitalName: bookingData.hospitalName || currentDoctor?.hospitalName || 'INOCARE Central Pavilion',
       patientId: bookingData.patientId || 'INO-PAT-1082',
       patientName: bookingData.patientName || 'Priya Patil',
+      ...(bookingData.patientEmail ? { patientEmail: bookingData.patientEmail } : {}),
       patientAge: bookingData.patientAge || 34,
       patientGender: bookingData.patientGender || 'Female',
       patientPhone: bookingData.patientPhone || '+91 98220 12345',
@@ -428,7 +735,7 @@ export const DoctorProvider = ({ children }) => {
       time: bookingData.time,
       timeSlot: bookingData.timeSlot || `${bookingData.time} - Slot`,
       type: bookingData.type || 'In-Person Consultation',
-      status: 'Pending', // New booking starts as Pending for doctor review
+      status: initialStatus,
       fee: bookingData.fee || currentDoctor?.fee || '$100.00',
       room: bookingData.room || 'Cardiology OPD #302',
       reason: bookingData.reason || 'Consultation request',
@@ -438,16 +745,143 @@ export const DoctorProvider = ({ children }) => {
 
     setAppointments((prev) => [newApt, ...prev]);
     upsertAppointmentAcrossStores(newApt);
+
+    if (isAutoApprove) {
+      sendPatientAppointmentNotification(newApt, 'confirmed');
+    }
+
     return newApt;
   };
 
   // -------------------------------------------------------------
   // CONSULTATION & PRESCRIPTION FLOW
   // -------------------------------------------------------------
+  const sendPatientPrescriptionNotification = useCallback(
+    (rx) => {
+      if (!rx) return null;
+      const { targetUid, patientId, patientEmail, patientName } = resolvePatientIdentity(rx);
+      const docName = rx.doctorName || currentDoctor?.name || 'Your Doctor';
+      const rxCode = rx.prescriptionId || rx.rxNumber || rx.id || 'e-Rx';
+      const medCount = Array.isArray(rx.medicines)
+        ? rx.medicines.length
+        : Array.isArray(rx.medications)
+        ? rx.medications.length
+        : 0;
+
+      const title = `New Digital Prescription (${rxCode})`;
+      const description = `${docName} sent a digital prescription${rx.diagnosis ? ` for ${rx.diagnosis}` : ''}${medCount ? ` (${medCount} medicine${medCount > 1 ? 's' : ''})` : ''} to your dashboard.`;
+      const notifId = `notif-rx-${rx.id || rxCode}`;
+
+      const newNotif = {
+        id: notifId,
+        _docId: notifId,
+        ...(targetUid ? { uid: targetUid, patientUid: targetUid, userId: targetUid } : {}),
+        ...(patientId ? { patientId } : {}),
+        ...(patientEmail ? { patientEmail } : {}),
+        ...(patientName ? { patientName } : {}),
+        doctorId: rx.doctorId || currentDoctor?.id || '',
+        doctorName: docName,
+        prescriptionId: rxCode,
+        title,
+        description,
+        message: description,
+        time: 'Just now',
+        createdAt: new Date().toISOString(),
+        type: 'prescription',
+        link: '/dashboard/prescriptions',
+        read: false,
+      };
+
+      try {
+        const existing = readStorageArraySafe('inocare_notifications');
+        const nextList = [newNotif, ...existing.filter((n) => n && n.id !== notifId)];
+        localStorage.setItem('inocare_notifications', JSON.stringify(nextList));
+        window.dispatchEvent(new Event('inocare_notifications_updated'));
+      } catch {}
+
+      if (targetUid) {
+        savePatientNotificationToFirestore(newNotif).catch((err) => {
+          console.warn('Could not write patient prescription notification to Firestore:', err?.message || err);
+        });
+      }
+
+      return newNotif;
+    },
+    [currentDoctor, resolvePatientIdentity]
+  );
+
+  const sendPrescriptionToPatient = useCallback(
+    (rxOrId) => {
+      const targetRx =
+        typeof rxOrId === 'string'
+          ? prescriptions.find((r) => r.id === rxOrId || r.prescriptionId === rxOrId)
+          : rxOrId;
+      if (!targetRx) return null;
+
+      const resolved = resolvePatientIdentity(targetRx);
+      const sentAt = new Date().toISOString();
+      const meds = Array.isArray(targetRx.medicines)
+        ? targetRx.medicines
+        : Array.isArray(targetRx.medications)
+        ? targetRx.medications
+        : [];
+      const rxCode = targetRx.prescriptionId || targetRx.rxNumber || targetRx.id;
+
+      const enrichedRx = {
+        ...targetRx,
+        prescriptionId: rxCode,
+        rxNumber: targetRx.rxNumber || rxCode,
+        ...(resolved.targetUid
+          ? { uid: resolved.targetUid, patientUid: resolved.targetUid, userId: resolved.targetUid }
+          : {}),
+        patientId: targetRx.patientId || resolved.patientId || '',
+        patientName: targetRx.patientName || resolved.patientName || 'Patient',
+        ...(resolved.patientEmail ? { patientEmail: resolved.patientEmail } : {}),
+        doctorId: targetRx.doctorId || currentDoctor?.id || 'doc-rahul',
+        doctorName: targetRx.doctorName || currentDoctor?.name || 'Dr. Rahul Patil',
+        doctorEmail: targetRx.doctorEmail || currentDoctor?.email || '',
+        doctorSpecialty: targetRx.doctorSpecialty || currentDoctor?.specialty || 'Cardiology',
+        medicines: meds,
+        medications: meds,
+        status: targetRx.status || 'Active',
+        sentToPatient: true,
+        sentToPatientAt: sentAt,
+      };
+
+      setPrescriptions((prev) => {
+        const exists = prev.some((r) => r && r.id === enrichedRx.id);
+        if (!exists) return [enrichedRx, ...prev];
+        return prev.map((r) => (r && r.id === enrichedRx.id ? enrichedRx : r));
+      });
+
+      try {
+        const existingPatRx = readStorageArraySafe('inocare_prescriptions');
+        const nextPatRx = [
+          enrichedRx,
+          ...existingPatRx.filter((r) => r && r.id !== enrichedRx.id),
+        ];
+        writeStorageJsonIfChanged('inocare_prescriptions', nextPatRx);
+        window.dispatchEvent(new Event('inocare_prescriptions_updated'));
+      } catch {}
+
+      if (resolved.targetUid) {
+        savePatientPrescriptionToFirestore(enrichedRx).catch((err) => {
+          console.warn('Could not write patient prescription to Firestore:', err?.message || err);
+        });
+      }
+
+      sendPatientPrescriptionNotification(enrichedRx);
+      return enrichedRx;
+    },
+    [prescriptions, currentDoctor, resolvePatientIdentity, setPrescriptions, sendPatientPrescriptionNotification]
+  );
+
   const completeConsultation = ({
     appointmentId,
     patientId,
     patientName,
+    patientEmail,
+    patientUid,
     symptoms,
     diagnosis,
     doctorNotes,
@@ -455,6 +889,7 @@ export const DoctorProvider = ({ children }) => {
     followUpInstructions,
     medicines = [],
     followUpDate,
+    sendToPatient = true,
   }) => {
     const now = new Date();
     const dateStr = now.toISOString().split('T')[0];
@@ -463,23 +898,37 @@ export const DoctorProvider = ({ children }) => {
     // 1. Create Prescription if medicines provided
     let newRx = null;
     if (medicines.length > 0 || diagnosis) {
+      const rxCode = `RX-2026-${Math.floor(100 + Math.random() * 900)}`;
+      const resolved = resolvePatientIdentity({ patientId, patientName, patientEmail, patientUid });
       newRx = {
         id: `rx-${Date.now().toString().slice(-4)}`,
-        prescriptionId: `RX-2026-${Math.floor(100 + Math.random() * 900)}`,
-        patientId,
-        patientName,
+        prescriptionId: rxCode,
+        rxNumber: rxCode,
+        ...(resolved.targetUid
+          ? { uid: resolved.targetUid, patientUid: resolved.targetUid, userId: resolved.targetUid }
+          : {}),
+        patientId: patientId || resolved.patientId || '',
+        patientName: patientName || resolved.patientName || 'Patient',
+        ...(resolved.patientEmail ? { patientEmail: resolved.patientEmail } : {}),
         doctorId: currentDoctor?.id || 'doc-rahul',
         doctorName: currentDoctor?.name || 'Dr. Rahul Patil',
+        doctorEmail: currentDoctor?.email || '',
         doctorSpecialty: currentDoctor?.specialty || 'Cardiology',
         date: dateStr,
         diagnosis,
         chiefComplaints: symptoms,
         medicines,
+        medications: medicines,
         instructions: followUpInstructions || 'Take medicines as prescribed.',
         followUpDate: followUpDate || '',
         status: 'Active',
+        sentToPatient: Boolean(sendToPatient),
+        ...(sendToPatient ? { sentToPatientAt: now.toISOString() } : {}),
       };
       setPrescriptions((prev) => [newRx, ...prev]);
+      if (sendToPatient) {
+        sendPrescriptionToPatient(newRx);
+      }
     }
 
     // 2. Create Consultation Record
@@ -489,6 +938,7 @@ export const DoctorProvider = ({ children }) => {
       appointmentId,
       doctorId: currentDoctor?.id || 'doc-rahul',
       doctorName: currentDoctor?.name || 'Dr. Rahul Patil',
+      doctorEmail: currentDoctor?.email || '',
       patientId,
       patientName,
       date: dateStr,
@@ -649,6 +1099,48 @@ export const DoctorProvider = ({ children }) => {
     window.dispatchEvent(new CustomEvent('inocare_doctor_registered', { detail: newDoc }));
     window.dispatchEvent(new CustomEvent('inocare_doctors_updated', { detail: { doctorId: newDoc.id, doctor: newDoc } }));
 
+    // Provision Firebase Auth session & persist doctor profile in Firestore users/{uid}
+    const cleanEmail = (newDoc.email || '').trim().toLowerCase();
+    const docPass = newDoc.password;
+    if (cleanEmail.includes('@') && docPass) {
+      (async () => {
+        try {
+          let fbUser = null;
+          try {
+            const cred = await createUserWithEmailAndPassword(auth, cleanEmail, docPass);
+            fbUser = cred.user;
+          } catch (err) {
+            if (err?.code === 'auth/email-already-in-use') {
+              const signCred = await signInWithEmailAndPassword(auth, cleanEmail, docPass);
+              fbUser = signCred.user;
+            }
+          }
+          if (fbUser) {
+            await saveUserProfileToFirestore(
+              {
+                id: newDoc.id,
+                uid: fbUser.uid,
+                fullName: newDoc.name,
+                email: cleanEmail,
+                phone: newDoc.phone || '',
+                role: 'doctor',
+                title: newDoc.title,
+                specialty: newDoc.specialty,
+                hospital: newDoc.hospital,
+                registrationNumber: newDoc.registrationNumber,
+                approvalStatus: 'Pending Verification',
+                status: 'Pending',
+              },
+              fbUser.uid,
+              { selfRegister: true }
+            );
+          }
+        } catch (err) {
+          console.warn('Could not register doctor in Firestore:', err?.message || err);
+        }
+      })();
+    }
+
     return newDoc;
   };
 
@@ -738,6 +1230,7 @@ export const DoctorProvider = ({ children }) => {
       totalVisits: Number(patientData.totalVisits) || 1,
       doctorId: currentDoctor?.id || '',
       doctorName: currentDoctor?.name || '',
+      doctorEmail: currentDoctor?.email || '',
       medicalHistory: {
         conditions: parseCommaList(patientData.conditions),
         allergies: parseCommaList(patientData.allergies),
@@ -747,13 +1240,7 @@ export const DoctorProvider = ({ children }) => {
       },
     };
 
-    setPatients((prev) => {
-      const updated = [newPatient, ...prev];
-      try {
-        localStorage.setItem('inocare_doctor_patients', JSON.stringify(updated));
-      } catch {}
-      return updated;
-    });
+    setPatients((prev) => [newPatient, ...prev]);
 
     return newPatient;
   };
@@ -765,36 +1252,24 @@ export const DoctorProvider = ({ children }) => {
     );
   };
 
-  // Compute live dashboard statistics
+  // Compute live dashboard statistics strictly for the currently logged-in doctor
   const todayIso = new Date().toISOString().split('T')[0];
-  const matchedAppts = appointments.filter((a) => {
-    if (!currentDoctor) return true;
-    return (
-      a.doctorId === currentDoctor.id ||
-      a.doctorName?.toLowerCase() === currentDoctor.name?.toLowerCase()
-    );
-  });
-  const doctorAppts =
-    matchedAppts.length > 0
-      ? matchedAppts
-      : appointments.map((a) => ({
-          ...a,
-          doctorId: currentDoctor?.id || a.doctorId,
-          doctorName: currentDoctor?.name || a.doctorName,
-          doctorSpecialty: currentDoctor?.specialty || a.doctorSpecialty,
-        }));
+  const doctorAppts = currentDoctor
+    ? appointments.filter((a) => matchesDoctor(a, currentDoctor))
+    : [];
 
   const todaySlotsData = generateSlots(todayIso);
   const availableSlotsCount = todaySlotsData.isWorkingDay
     ? todaySlotsData.slots.filter((s) => !s.isBooked).length
     : 0;
 
+  const uniquePatientsFromAppts = new Set(doctorAppts.map((a) => a.patientId).filter(Boolean)).size;
   const stats = {
     totalAppointments: doctorAppts.length,
     todayAppointments: doctorAppts.filter((a) => a.date === todayIso).length,
-    pendingAppointments: doctorAppts.filter((a) => a.status === 'Pending').length,
+    pendingAppointments: doctorAppts.filter((a) => a.status === 'Pending' || a.status === 'Upcoming').length,
     completedAppointments: doctorAppts.filter((a) => a.status === 'Completed').length,
-    totalPatients: new Set(doctorAppts.map((a) => a.patientId)).size || patients.length,
+    totalPatients: Math.max(uniquePatientsFromAppts, patients.length),
     availableTimeSlots: availableSlotsCount,
   };
 
@@ -821,6 +1296,7 @@ export const DoctorProvider = ({ children }) => {
         rescheduleAppointment,
         bookPatientAppointment,
         completeConsultation,
+        sendPrescriptionToPatient,
         registerDoctor,
         approveDoctorRegistration,
         rejectDoctorRegistration,
