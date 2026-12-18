@@ -60,11 +60,7 @@ const isRootSuperAdmin = (account) =>
 const normalizeAdminAccounts = (accounts) => {
   const normalized = accounts.map((account) => ({
     ...account,
-    role: isRootSuperAdmin(account)
-      ? 'super_admin'
-      : account.role === 'super_admin'
-      ? 'admin'
-      : account.role,
+    role: isRootSuperAdmin(account) ? 'super_admin' : account.role,
   }));
   if (normalized.some(isRootSuperAdmin)) return normalized;
   return [INITIAL_ADMINS[0], ...normalized];
@@ -1537,7 +1533,7 @@ export const AdminProvider = ({ children }) => {
         passwordValid = storedPassword === password;
       } else if (matched.id === 'adm-001' || matched.email?.toLowerCase() === 'admin@inocare360.com') {
         passwordValid = password === 'SuperAdmin@2026' || password === 'Admin@123';
-      } else {
+      } else if (!isSuperAdminAccount || !matched.email?.includes('@')) {
         throw new Error('No password saved for this admin account. Please reset its password or re-create it in Admin Management.');
       }
 
