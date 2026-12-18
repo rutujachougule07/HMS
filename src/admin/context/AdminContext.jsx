@@ -60,7 +60,14 @@ const isRootSuperAdmin = (account) =>
 const normalizeAdminAccounts = (accounts) => {
   const normalized = accounts.map((account) => ({
     ...account,
-    role: isRootSuperAdmin(account) ? 'super_admin' : account.role,
+    role:
+      isRootSuperAdmin(account) ||
+      (account.role === 'admin' &&
+        [account.roleLabel, account.roleTitle].some(
+          (label) => label?.trim().toLowerCase() === 'super admin'
+        ))
+        ? 'super_admin'
+        : account.role,
   }));
   if (normalized.some(isRootSuperAdmin)) return normalized;
   return [INITIAL_ADMINS[0], ...normalized];
